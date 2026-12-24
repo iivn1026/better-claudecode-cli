@@ -1,0 +1,60 @@
+name: Tests
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: [20, 24]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Install tmux on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y tmux
+      - name: Install tmux on macOS
+        if: runner.os == 'macOS'
+        run: command -v tmux || brew install tmux
+      - run: npm test
+      - run: node bin/better-claudecode-cli.mjs --demo --snapshot --no-color
+      - run: node bin/better-claudecode-cli.mjs --backend standalone
+      - name: Verify user installation in Bash
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          export BCC_SHELL_RC="$RUNNER_TEMP/test.bashrc"
+          npm pack
+          npm install -g --prefix "$HOME/.local" ./better-claudecode-cli-0.1.0.tgz
+          "$HOME/.local/bin/better-claudecode-cli" install
+          bash -c 'source "$BCC_SHELL_RC" && test "$(type -t claude)" = function'
+          "$HOME/.local/bin/better-claudecode-cli" --demo --snapshot --no-color
+          "$HOME/.local/bin/better-claudecode-cli" uninstall
+          test ! -s "$BCC_SHELL_RC"
+          npm uninstall -g --prefix "$HOME/.local" better-claudecode-cli
+          test ! -e "$HOME/.local/bin/better-claudecode-cli"
+      - name: Verify user installation in PowerShell
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:BCC_SHELL_RC = Join-Path $env:RUNNER_TEMP 'test profile.ps1'
+          npm.cmd pack
+          npm.cmd install -g --prefix "$env:APPDATA\npm" .\better-claudecode-cli-0.1.0.tgz
+          $deck = "$env:APPDATA\npm\better-claudecode-cli.cmd"
+          & $deck install
+          . $env:BCC_SHELL_RC
+          Get-Command claude -CommandType Function
+          & $deck --demo --snapshot --no-color
+          & $deck uninstall
+          if (Get-Content $env:BCC_SHELL_RC) { throw 'Profile not restored' }
+          npm.cmd uninstall -g --prefix "$env:APPDATA\npm" better-claudecode-cli
+          if (Test-Path $deck) { throw 'Launcher still installed' }

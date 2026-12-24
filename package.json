@@ -1,0 +1,26 @@
+{
+  "name": "better-claudecode-cli",
+  "version": "0.1.0",
+  "description": "Terminal panels for Claude Code with project navigation, session history and usage metrics.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "better-claudecode-cli": "./bin/better-claudecode-cli.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "README_CN.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "scripts": {
+    "test": "node --test",
+    "doctor": "node bin/better-claudecode-cli.mjs doctor",
+    "preview": "node bin/better-claudecode-cli.mjs --demo --snapshot"
+  }
+}
