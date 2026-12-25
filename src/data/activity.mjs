@@ -10,7 +10,7 @@ const statuses = new Set(['pending', 'in_progress', 'completed', 'deleted']);
 export function activityHooks(command) {
   const handler = { type: 'command', command, timeout: 3 };
   const hooks = {};
-  for (const event of ['SessionStart', 'UserPromptSubmit', 'SubagentStart', 'SubagentStop', 'TaskCreated', 'TaskCompleted', 'Stop']) {
+  for (const event of ['SessionStart', 'UserPromptSubmit', 'SubagentStart', 'SubagentStop', 'TaskCreated', 'TaskCompleted', 'Stop', 'StopFailure']) {
     hooks[event] = [{ hooks: [handler] }];
   }
   hooks.PreToolUse = [{ matcher: '^(Bash|PowerShell)$', hooks: [handler] }];
@@ -58,8 +58,11 @@ function activityEvent(event) {
           name: label(response.workflowName || input.name || input.description) || 'Workflow', status: 'submitted' };
       }
       break;
+    case 'StopFailure':
+      return id ? null : { type: 'error' };
     case 'Stop':
-      if (!Array.isArray(event.background_tasks)) break;
+      if (id) return null;
+      if (!Array.isArray(event.background_tasks)) return { type: 'done' };
       return { type: 'background', tasks: event.background_tasks
         .filter(task => ['subagent', 'workflow'].includes(task.type))
         .map(task => ({ type: task.type, id: idOf(task.id), name: label(task.name || task.agent_type) })) };
@@ -75,6 +78,7 @@ export function recordActivity(event, file) {
 
 export function parseActivity(text) {
   let turns = 0;
+  let turnStatus = 'idle';
   const agents = new Map();
   const steps = new Map();
   const changes = new Map();
@@ -86,6 +90,7 @@ export function parseActivity(text) {
     try { row = JSON.parse(line); } catch { continue; }
     if (row.type === 'reset') {
       turns = 0;
+      turnStatus = 'idle';
       agents.clear();
       steps.clear();
       changes.clear();
@@ -93,6 +98,7 @@ export function parseActivity(text) {
       todos = [];
     } else if (row.type === 'turn') {
       turns++;
+      turnStatus = 'working';
       changes.clear();
     } else if (row.type === 'files') {
       for (const file of row.files) {
@@ -101,7 +107,10 @@ export function parseActivity(text) {
         if (file.action === 'delete') artifacts.delete(file.path);
         else if (isArtifact(file.path)) artifacts.add(file.path);
       }
+    } else if (row.type === 'done' || row.type === 'error') {
+      turnStatus = row.type;
     } else if (row.type === 'background') {
+      turnStatus = 'done';
       const live = new Set(row.tasks.map(task => task.id));
       for (const agent of agents.values()) {
         if (agent.name === 'workflow-subagent' && row.tasks.some(task => task.type === 'workflow')) continue;
@@ -125,7 +134,7 @@ export function parseActivity(text) {
     }
   }
   return {
-    turns, agents: [...agents.values()].reverse(), steps: [...steps.values(), ...todos],
+    turns, turnStatus, agents: [...agents.values()].reverse(), steps: [...steps.values(), ...todos],
     changes: [...changes.values()], artifacts: [...artifacts],
   };
 }

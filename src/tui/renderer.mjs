@@ -128,6 +128,7 @@ export class ScreenBuffer {
     if (this.active) return;
     this.active = true;
     this.focusEvents = focusEvents;
+    this.cursorCommand = '\x1b[?25l';
     this.prevLines = [];
     // Alternate screen, hide cursor, optional terminal focus-in/focus-out events
     this.stream.write(`\x1b[?1049h\x1b[?25l${focusEvents ? '\x1b[?1004h' : ''}\x1b[2J\x1b[H`);
@@ -139,7 +140,7 @@ export class ScreenBuffer {
     this.stream.write(`${this.focusEvents ? '\x1b[?1004l' : ''}\x1b[?25h\x1b[?1049l`);
   }
 
-  render(lines) {
+  render(lines, cursor) {
     if (!this.active) return;
     let buf = '';
     const max = Math.min(this.stream.rows || Infinity, Math.max(this.prevLines.length, lines.length));
@@ -148,6 +149,12 @@ export class ScreenBuffer {
       if (this.prevLines[i] !== next) {
         buf += `\x1b[${i + 1};1H\x1b[2K${next}`;
       }
+    }
+    if (cursor) {
+      const command = cursor.visible ? `\x1b[${cursor.row};${cursor.col}H\x1b[?25h` : '\x1b[?25l';
+      // Painting any row moves the terminal cursor, even if the prompt stayed put.
+      if (command !== this.cursorCommand || (buf && cursor.visible)) buf += command;
+      this.cursorCommand = command;
     }
     if (buf) this.stream.write(buf);
     this.prevLines = lines.slice();

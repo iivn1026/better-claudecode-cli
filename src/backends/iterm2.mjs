@@ -1,4 +1,8 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { copyToClipboard } from './clipboard.mjs';
 
 function shQuote(str) {
@@ -73,4 +77,54 @@ tell application "iTerm"
 end tell
 `;
   spawnSync('osascript', ['-e', script], { stdio: 'ignore', timeout: 2000 });
+}
+
+const runHelper = promisify(execFile);
+const dotColors = { working: '#ffcc00', done: '#00d75f', error: '#ff453a', idle: '' };
+
+// Address the outer terminal, never the currently selected tab or the private tmux pane.
+export function createTabStatus(env = process.env) {
+  if (!isIterm2(env)) return null;
+  const session = (env.ITERM_SESSION_ID || env.TERM_SESSION_ID || '').split(':').pop();
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(session)) return null;
+  const binary = [
+    join(env.HOME || homedir(), '.config/iterm2/it2'),
+    '/Applications/iTerm.app/Contents/Resources/utilities/it2',
+  ].find(path => existsSync(path));
+  if (!binary) return null;
+
+  let current = 'idle';
+  let desired = current;
+  let pending;
+  let closed = false;
+
+  function flush() {
+    if (pending || desired === current) return pending;
+    current = desired;
+    const color = dotColors[current];
+    pending = runHelper(binary, [
+      'set-status', '--session', session, '--status', current,
+      '--dot-color', color, '--text-color', color, '--detail', '',
+      '--turn-open', String(current === 'working'), '--progress', 'stopped',
+    ], { timeout: 1000, killSignal: 'SIGKILL' }).catch(() => {
+      // iTerm2 may deny automation. Keep the terminal usable and avoid per-frame retries.
+    }).then(() => {
+      pending = undefined;
+      return flush();
+    });
+    return pending;
+  }
+
+  return {
+    update(status) {
+      if (closed || desired === status) return;
+      desired = status;
+      flush();
+    },
+    close() {
+      closed = true;
+      desired = 'idle';
+      return flush();
+    },
+  };
 }

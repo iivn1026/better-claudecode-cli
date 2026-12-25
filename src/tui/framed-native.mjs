@@ -27,6 +27,7 @@ import { renderGitPane } from './panes/area4-git.mjs';
 import { renderBookmarksPane } from './panes/area4-bookmarks.mjs';
 import { renderScriptsPane } from './panes/area4-scripts.mjs';
 import { renderSessionTab, sessionRows, sessionTabs, activitySummary, effortLabel } from './panes/area5-session.mjs';
+import { createTabStatus } from '../backends/iterm2.mjs';
 import { refreshActivity } from '../data/activity.mjs';
 import { SETTINGS_ITEMS, cycleSettingValue, renderSettingsCard } from './panes/settings-modal.mjs';
 
@@ -433,6 +434,7 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
 
   let toastTimer = null;
   const screen = new ScreenBuffer(process.stdout);
+  const tabStatus = demo ? null : createTabStatus(env);
 
   const colsNow = () => process.stdout.columns || 120;
   const rowsNow = () => process.stdout.rows || 30;
@@ -459,19 +461,13 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
     const theme = getTheme(themeName, useColor);
     if (colsNow() < 60 || rowsNow() < 20) {
       const hint = state.language === 'en' ? 'Resize terminal to 60×20' : '请将窗口调至至少 60×20';
-      screen.render([truncateWidth(hint, colsNow())]);
-      process.stdout.write('\x1b[?25l');
+      screen.render([truncateWidth(hint, colsNow())], { visible: false });
       return;
     }
 
     const { lines, cursorPos, layout: renderedLayout } = renderFramedNative(state, colsNow(), rowsNow(), theme);
     layout = renderedLayout;
-    screen.render(lines);
-    if (cursorPos.visible) {
-      process.stdout.write(`\x1b[${cursorPos.row};${cursorPos.col}H\x1b[?25h`);
-    } else {
-      process.stdout.write('\x1b[?25l');
-    }
+    screen.render(lines, cursorPos);
   };
 
   const showToast = (zh, en) => {
@@ -610,6 +606,7 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
     }
     const previous = showProviderRow(state);
     refreshActivity(state, runtimeDir, runner);
+    if (runner) tabStatus?.update(state.activity?.turnStatus ?? 'idle');
     state.telemetry = readTelemetry(runtimeDir);
     void refreshTurns(state);
     if (state.shellView) {
@@ -696,7 +693,10 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
     if (bridge) setTimeout(() => { void syncNativeFrame(); }, 60).unref();
   };
 
-  const cleanupAndExit = () => {
+  let exiting = false;
+  const cleanupAndExit = async () => {
+    if (exiting) return;
+    exiting = true;
     clearInterval(fastTimer);
     clearInterval(slowTimer);
     clearInterval(captureTimer);
@@ -707,6 +707,7 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
     process.stdin.pause();
     process.stdout.write('\x1b[?2004l\x1b[?1006l\x1b[?1000l');
     screen.leave();
+    await tabStatus?.close();
     process.exit(0);
   };
 
