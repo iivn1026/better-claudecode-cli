@@ -58,6 +58,8 @@ macOS and Linux use five panels with tmux 3.2+ (`brew install tmux` or `sudo apt
 | 4 Project | Files, Git, bookmarks, scripts and artifacts |
 | 5 Session | Status, history, agents, steps and changes in the current turn |
 
+While a shell runs in the background, the Status tab shows a task list. Focus the session panel, select with ↑/↓ and press Enter. Details appear above the prompt. Use ↑/↓ or the wheel to scroll, Esc to return and M for native management with an empty prompt. When task metadata is unavailable, Enter opens the native manager directly.
+
 In the five-panel layout, press Alt+↑ in chat to jump to the latest prompt, then repeat for earlier turns. Alt+↓ moves forward and returns to live output after the last turn. The conversation header shows the total and, while browsing, the selected turn. For resumed turns outside terminal scrollback, the panel previews the prompt and reply from the local transcript.
 
 Shift+Tab cycles permission modes. The metrics and session headers show the current effort level. With a sidebar panel focused, use ←/→ to switch tabs and ↑/↓ to browse entries.

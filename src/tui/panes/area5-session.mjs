@@ -1,3 +1,4 @@
+import { shellRows } from '../../data/shell-tasks.mjs';
 import { renderTurnFiles } from './turn-files.mjs';
 import { formatCompactTabs, visibleRows } from '../renderer.mjs';
 import { renderHistoryPane } from './area5-history.mjs';
@@ -19,11 +20,26 @@ export function renderSessionPane(state, width, height, theme) {
     if (tel.tps) lines.push(theme.text('TPS ' + tel.tps.toFixed(1)));
     if (!tel.relay && Number.isFinite(cost)) lines.push(theme.text((en ? 'Cost $' : '费用 $') + cost.toFixed(4)));
   }
+  const tasks = shellRows(state);
+  if (tasks.length) {
+    const count = Math.min(tasks.length, Math.max(1, height - Math.min(lines.length, 4) - 1));
+    lines.length = Math.min(lines.length, Math.max(0, height - count - 1));
+    const heading = en ? '─ Background · Enter ' : '─ 后台任务 · Enter ';
+    lines.push(theme.muted(truncateWidth(heading + '─'.repeat(width), width, '')));
+    const cursor = Math.min(state.cursor5 || 0, tasks.length - 1);
+    for (const [idx, task] of visibleRows(tasks, count, cursor)) {
+      const label = truncateWidth('● ' + (task.name || task.id), width);
+      lines.push(state.activeArea === 5 && state.paneFocused && idx === cursor
+        ? theme.highlightBg(label) : theme.ok(label));
+    }
+    return lines;
+  }
   lines.push(theme.muted(en ? '→ History · Agents · Steps · Changes' : '→ 历史 · 代理 · 步骤 · 改动'));
   return lines.slice(0, height);
 }
 
 export function sessionRows(state) {
+  if (state.area5Tab === 0) return shellRows(state);
   if (state.area5Tab === 1) return state.history;
   if (state.area5Tab === 2) return state.activity?.agents || [];
   if (state.area5Tab === 4) return state.activity?.changes || [];

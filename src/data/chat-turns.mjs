@@ -1,3 +1,4 @@
+import { indexShellTask } from './shell-tasks.mjs';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { basename, isAbsolute } from 'node:path';
@@ -51,6 +52,8 @@ async function readChanges(state, index) {
     index.offset = 0;
     index.turns = [];
     index.seen.clear();
+    index.shells = new Map();
+    index.commands = new Map();
     index.ino = info.ino;
     index.size = 0;
   }
@@ -63,9 +66,10 @@ async function readChanges(state, index) {
     partial = lines.pop();
     for (const line of lines) {
       index.offset += Buffer.byteLength(line) + 1;
-      if (!line.includes('"user"') && !line.includes('"assistant"')) continue;
+      if (!line.includes('"user"') && !line.includes('"assistant"') && !line.includes('<task-notification>')) continue;
       let record;
       try { record = JSON.parse(line); } catch { continue; }
+      indexShellTask(index, record);
       addMessage(index, record);
     }
   }

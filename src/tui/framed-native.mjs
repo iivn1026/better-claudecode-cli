@@ -1,3 +1,5 @@
+import { shellRows, shellOutput } from '../data/shell-tasks.mjs';
+import { nativeTaskPanel, nativeTaskLines, shellDetail } from './panes/shell-detail.mjs';
 import { refreshTurns, promptRows, turnTargets, turnPreview } from '../data/chat-turns.mjs';
 import { refreshTimeline } from '../data/timeline.mjs';
 import { openArtifact } from '../data/turn-files.mjs';
@@ -10,7 +12,7 @@ import { join, resolve } from 'node:path';
 import { ensureDir, getRuntimeDir, readJsonSafe, writeJsonAtomic } from '../core/paths.mjs';
 import { loadConfig, saveConfig } from '../core/config.mjs';
 import { getTheme, colorAllowed, nextTheme } from '../core/themes.mjs';
-import { truncateWidth } from '../core/text.mjs';
+import { stripAnsi, truncateWidth } from '../core/text.mjs';
 import { normalizeStatusPayload, previewPayload, readTelemetry, buildKeybindingHint, buildMetricsRow, buildQuotaCountdownRow } from '../statusline/index.mjs';
 import { FileTreeStore } from '../data/fs-tree.mjs';
 import { readGitInfo, readFileDiffSummary, checkoutBranch } from '../data/git.mjs';
@@ -95,7 +97,7 @@ function showProviderRow(state) {
 
 export function renderFramedNative(state, cols, rows, theme) {
   const cursor = state.nativeCursor || { x: 0, y: 0, visible: true };
-  const split = splitNativeClaudeScreen(state.capturedLines || [], cursor);
+  const split = state.taskPanel || splitNativeClaudeScreen(state.capturedLines || [], cursor);
   const workflowRows = (split.workflowRows || []).slice(0, 3);
   const inputContentRows = split.overlay ? 1 : Math.max(1, split.inputLines.length);
   const showResetRow = showProviderRow(state);
@@ -113,7 +115,7 @@ export function renderFramedNative(state, cols, rows, theme) {
   const en = state.language === 'en';
   const f4 = !state.showSettings && !L.sidebarCollapsed && state.focusArea === 4;
   const f5 = !state.showSettings && !L.sidebarCollapsed && state.focusArea === 5;
-  const childState = { ...state, nativeEffort: split.effort, framed: true, paneFocused: f4 || f5, activeArea: f5 ? 5 : 4 };
+  const childState = { ...state, shellCount: split.shellCount, nativeEffort: split.effort, framed: true, paneFocused: f4 || f5, activeArea: f5 ? 5 : 4 };
 
   // Global border unification:
   // - Focus on 4 -> ONLY Box 4 highlights; 1/2/3/5 use borderUnified.
@@ -159,7 +161,7 @@ export function renderFramedNative(state, cols, rows, theme) {
       borderStyle,
       marginLeft: 0,
     });
-    if (state.focusArea === 2 && split.cursor.visible) {
+    if (!state.taskPanel && state.focusArea === 2 && split.cursor.visible) {
       cursorPos = {
         row: 2 + Math.max(0, Math.min(mergedInnerH - 1, split.cursor.y)),
         col: 3 + Math.max(0, Math.min(L.box1InnerW - 1, split.cursor.x)),
@@ -177,12 +179,15 @@ export function renderFramedNative(state, cols, rows, theme) {
       : current == null ? `${total} 轮` : `第 ${count} 轮`;
     const end = history?.top != null ? history.top + L.box1InnerH : chat.length - (history?.offset || 0);
     const chatSlice = chat.slice(Math.max(0, end - L.box1InnerH), end);
+    let body = chatSlice;
+    if (state.taskPanel) body = nativeTaskLines(state.capturedLines, L.box1InnerH);
+    else if (state.shellView) body = shellDetail(state.shellView, L.box1InnerW, L.box1InnerH, theme, en);
     const box1 = buildCardLines({
       width: L.leftW,
       height: L.box1H,
       title,
-      rightMeta: history?.offset ? '↑ ' + history.offset : '',
-      lines: chatSlice,
+      rightMeta: state.shellView || state.taskPanel ? (en ? 'Background' : '后台任务') : history?.offset ? '↑ ' + history.offset : '',
+      lines: body,
       borderFn: bUnified,
       borderStyle,
       marginLeft: 0,
@@ -203,7 +208,7 @@ export function renderFramedNative(state, cols, rows, theme) {
 
     leftTop = [...box1, ...box2];
 
-    if (state.focusArea === 2 && split.cursor.visible) {
+    if (!state.taskPanel && state.focusArea === 2 && split.cursor.visible) {
       if (split.cursor.area === 1) {
         const offset = Math.max(0, split.chatLines.length - L.box1InnerH);
         const mappedY = split.cursor.y - offset;
@@ -607,6 +612,10 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
     refreshActivity(state, runtimeDir, runner);
     state.telemetry = readTelemetry(runtimeDir);
     void refreshTurns(state);
+    if (state.shellView) {
+      if (state.turnIndex?.shells?.get(state.shellView.task.id) !== state.shellView.task) state.shellView = null;
+      else state.shellView.output = shellOutput(state.shellView.task);
+    }
     refreshTimeline(state);
     if (initialRelay) state.telemetry.relay = true;
     if (previous !== showProviderRow(state)) resizeNative();
@@ -620,6 +629,26 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
     await refreshClaudeHistory(state, env);
   };
 
+  const manageShell = () => {
+    const split = splitNativeClaudeScreen(state.capturedLines, state.nativeCursor);
+    if (!split.shellCount || !bridge) return;
+    if (stripAnsi(split.inputLines[0]).trim() !== '❯' || split.inputLines.length !== 1) {
+      showToast('请先保存草稿，再进入原生任务管理', 'Save the draft before opening the native manager');
+      return;
+    }
+    state.shellView = null;
+    state.scrollback = null;
+    state.focusArea = 2;
+    if (split.tasksFocused) {
+      bridge.sendRawBytes(Buffer.from('\r'));
+    } else {
+      // Wait for Claude to confirm footer selection before sending Enter.
+      state.openTasksUntil = Date.now() + 1200;
+      bridge.sendRawBytes(Buffer.from('\x1b[B'));
+    }
+    draw();
+  };
+
   const syncNativeFrame = async () => {
     const frame = await bridge.captureFrame();
     if (!frame) return;
@@ -631,7 +660,23 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
       state.capturedLines = frame.lines;
       state.nativeCursor = frame.cursor;
       state.nativeMouse = frame.mouse;
-      if (state.scrollback && ((frame.mouse && state.scrollback.offset != null) || splitNativeClaudeScreen(frame.lines, frame.cursor).overlay)) {
+      const split = splitNativeClaudeScreen(frame.lines, frame.cursor);
+      if (split.overlay && state.lastPrompt?.shellCount && nativeTaskPanel(frame.lines)) {
+        state.taskPanel = state.lastPrompt;
+        state.openTasksUntil = 0;
+      } else {
+        state.taskPanel = null;
+        if (!split.overlay) state.lastPrompt = split;
+        state.shellCount = split.shellCount || 0;
+        const tasks = shellRows(state);
+        if (state.area5Tab === 0) state.cursor5 = Math.max(0, Math.min(state.cursor5, tasks.length - 1));
+        if (state.shellView && !tasks.some(task => task.id === state.shellView.task.id)) state.shellView = null;
+        if (state.openTasksUntil > Date.now() && split.tasksFocused && stripAnsi(split.inputLines[0]).trim() === '❯') {
+          state.openTasksUntil = 0;
+          bridge.sendRawBytes(Buffer.from('\r'));
+        }
+      }
+      if (state.scrollback && ((frame.mouse && state.scrollback.offset != null) || split.overlay)) {
         state.scrollback = null;
       }
       draw();
@@ -842,7 +887,7 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
       if (state.focusArea === 4) {
         state.cursor = Math.max(0, state.cursor - 1);
         if (state.cursor < state.scroll) state.scroll = state.cursor;
-      } else if (state.area5Tab !== 0) {
+      } else if (state.area5Tab !== 0 || state.shellCount) {
         state.cursor5 = Math.max(0, state.cursor5 - 1);
       }
       draw();
@@ -925,6 +970,14 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
       return;
     }
 
+    if (state.focusArea === 5 && state.area5Tab === 0 && k === 'enter') {
+      const task = shellRows(state)[state.cursor5];
+      if (!task) return;
+      if (task.id === 'manager') return manageShell();
+      state.shellView = { task, output: shellOutput(task), scroll: 0 };
+      draw();
+      return;
+    }
     if (state.focusArea === 5 && state.area5Tab === state.historyTab && k === 'enter') {
       const h = state.history[state.cursor5];
       if (h) {
@@ -962,6 +1015,20 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
       return;
     }
     if (demo && name === 'ctrl_c') return cleanupAndExit();
+    if (state.openTasksUntil) state.openTasksUntil = 0;
+    if (state.shellView) {
+      const view = state.shellView;
+      if (event.type === 'wheel' || name === 'up' || name === 'down') {
+        const delta = event.type === 'wheel' ? (event.button & 1 ? 3 : -3) : name === 'up' ? -1 : 1;
+        view.scroll = Math.min(view.maxScroll, Math.max(0, view.scroll + delta));
+        draw();
+        return;
+      }
+      if (event.type === 'text' && /^[mM]$/.test(raw.toString())) return manageShell();
+      state.shellView = null;
+      draw();
+      if (['enter', 'esc', 'left'].includes(name) || raw?.toString() === ' ') return;
+    }
     if (event.type === 'wheel') {
       if (state.showSettings || !bridge) return;
       const bytes = nativeWheel(event, layout);

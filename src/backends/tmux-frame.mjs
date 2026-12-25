@@ -89,6 +89,8 @@ export function splitNativeClaudeScreen(capturedLines, cursor = { x: 0, y: 0, vi
     }
   }
   const workflowRows = [];
+  let shellCount = 0;
+  let tasksFocused = false;
   const footer = [];
   let cursorRow = 0;
   for (const [index, line] of dropdownLines.entries()) {
@@ -106,6 +108,13 @@ export function splitNativeClaudeScreen(capturedLines, cursor = { x: 0, y: 0, vi
         .replace(/\b\w/g, c => c.toUpperCase());
       rest = rest.slice(modeMatch[0].length).trim().replace(/^[·│]\s*/, '');
     }
+    const shell = rest.match(/(?:^\s*|[·│]\s*)(\d+)\s+shells?\b/i);
+    if (shell) {
+      shellCount = Number(shell[1]);
+      tasksFocused = /enter to view tasks/i.test(rest);
+      rest = rest.replace(shell[0], '').replace(/(?:^|\s*[·│]\s*)(?:esc to interrupt|↓ to manage|enter to view tasks)/gi, '').trim();
+      rest = rest.replace(/^[·│]\s*/, '');
+    }
     const effortMatch = rest.match(/(?:^|\s)[●○◐◑◒◓◔◕◉⬤]?\s*(low|medium|high|xhigh|max|ultracode)(?:\s*·\s*(ultracode))?\s*·\s*\/effort\s*$/i);
     if (effortMatch) {
       const level = effortMatch[1].toLowerCase();
@@ -120,12 +129,12 @@ export function splitNativeClaudeScreen(capturedLines, cursor = { x: 0, y: 0, vi
     }
     const agentHint = rest.match(/^\s*←\s*for\s+(?:agents?\b|ag[a-z]*…)(?:\s*[·│]\s*)?/i);
     if (agentHint) rest = rest.slice(agentHint[0].length);
-    if (!modeMatch && !effortMatch && !agentHint && !warning) footer.push(line);
+    if (!shell && !modeMatch && !effortMatch && !agentHint && !warning) footer.push(line);
     else if (rest.trim()) footer.push(rest.trim());
   }
   const remaining = trimTrailingEmpty(footer);
   // During output Claude may park the cursor below a recognized status footer.
-  const statusOnly = (mode || effort || updateFailed || workflowRows.length) &&
+  const statusOnly = (shellCount || mode || effort || updateFailed || workflowRows.length) &&
     remaining.every(line => /^(?:esc to interrupt)?$/i.test(stripAnsi(line).trim()));
   const panelBelow = emptyPrompt && !statusOnly && (cursor.y > botDiv || dropdownLines.length > 6);
   if (!/^[❯>]/.test(promptText) || hasPanelMarker || panelBelow) return overlay();
@@ -152,6 +161,8 @@ export function splitNativeClaudeScreen(capturedLines, cursor = { x: 0, y: 0, vi
     promptTitle,
     updateFailed,
     workflowRows,
+    shellCount,
+    tasksFocused,
     chatLines,
     inputLines,
     cursor: mapped,
