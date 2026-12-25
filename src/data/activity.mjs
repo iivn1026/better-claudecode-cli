@@ -74,6 +74,7 @@ export function recordActivity(event, file) {
 }
 
 export function parseActivity(text) {
+  let turns = 0;
   const agents = new Map();
   const steps = new Map();
   const changes = new Map();
@@ -84,12 +85,14 @@ export function parseActivity(text) {
     let row;
     try { row = JSON.parse(line); } catch { continue; }
     if (row.type === 'reset') {
+      turns = 0;
       agents.clear();
       steps.clear();
       changes.clear();
       artifacts.clear();
       todos = [];
     } else if (row.type === 'turn') {
+      turns++;
       changes.clear();
     } else if (row.type === 'files') {
       for (const file of row.files) {
@@ -122,7 +125,7 @@ export function parseActivity(text) {
     }
   }
   return {
-    agents: [...agents.values()].reverse(), steps: [...steps.values(), ...todos],
+    turns, agents: [...agents.values()].reverse(), steps: [...steps.values(), ...todos],
     changes: [...changes.values()], artifacts: [...artifacts],
   };
 }

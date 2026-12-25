@@ -78,6 +78,10 @@ export function parseInputChunk(chunk) {
 
 // Ctrl+Enter in CSI u and xterm modifyOtherKeys, plus a legacy terminal fallback.
 const framedKeys = new Map([
+  ['\x1b\x1b[A', 'alt_up'],
+  ['\x1b\x1b[B', 'alt_down'],
+  ['\x1b[1;3A', 'alt_up'],
+  ['\x1b[1;3B', 'alt_down'],
   ['\x1b[13;5u', 'ctrl_enter'],
   ['\x1b[27;5;13~', 'ctrl_enter'],
 ]);
@@ -106,11 +110,11 @@ export function createFramedInput(dispatch) {
         pasting = true;
         continue;
       }
-      if (!flush && /^(?:\x1b|\x1bO|\x1b\[[0-?]*[ -/]*)$/.test(pending)) {
+      if (!flush && /^(?:\x1b\x1b\[?|\x1b|\x1bO|\x1b\[[0-?]*[ -/]*)$/.test(pending)) {
         timer = setTimeout(() => consume(Buffer.alloc(0), true), 45);
         return;
       }
-      const token = pending.match(/^(?:\x1b\[[0-?]*[ -/]*[@-~]|\x1bO[A-Z]|\x1b[^\x1b]|[^\x00-\x1f\x7f]+|.)/s)[0];
+      const token = pending.match(/^(?:\x1b\x1b\[[AB]|\x1b\[[0-?]*[ -/]*[@-~]|\x1bO[A-Z]|\x1b[^\x1b]|[^\x00-\x1f\x7f]+|.)/s)[0];
       pending = pending.slice(token.length);
       const mouse = token.match(/^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/);
       if (mouse) {

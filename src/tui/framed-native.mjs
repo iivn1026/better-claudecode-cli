@@ -1,3 +1,4 @@
+import { refreshTurns, promptRows, turnTargets, turnPreview } from '../data/chat-turns.mjs';
 import { refreshTimeline } from '../data/timeline.mjs';
 import { openArtifact } from '../data/turn-files.mjs';
 import { renderTurnFiles } from './panes/turn-files.mjs';
@@ -168,12 +169,18 @@ export function renderFramedNative(state, cols, rows, theme) {
   } else {
     const history = state.scrollback?.lines ? state.scrollback : null;
     const chat = history?.lines || split.chatLines;
-    const end = chat.length - (history?.offset || 0);
+    const total = Math.max(state.turnIndex?.turns.length || 0, state.activity?.turns || 0,
+      history?.targets?.length || 0, state.turnIndex?.turns.length ? 0 : promptRows(split.chatLines).length);
+    const current = history?.selected;
+    const count = current == null ? total : `${current + 1}/${total}`;
+    const title = en ? `${total === 1 ? 'Turn' : 'Turns'} ${count}`
+      : current == null ? `${total} 轮` : `第 ${count} 轮`;
+    const end = history?.top != null ? history.top + L.box1InnerH : chat.length - (history?.offset || 0);
     const chatSlice = chat.slice(Math.max(0, end - L.box1InnerH), end);
     const box1 = buildCardLines({
       width: L.leftW,
       height: L.box1H,
-      title: '',
+      title,
       rightMeta: history?.offset ? '↑ ' + history.offset : '',
       lines: chatSlice,
       borderFn: bUnified,
@@ -472,6 +479,21 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
 
   const scrollChat = async button => {
     const delta = (button & 1) ? -3 : 3;
+    const view = state.scrollback;
+    if (view?.targets) {
+      const top = Math.max(0, view.top - delta);
+      if (delta < 0 && top + layout.box1InnerH >= view.lines.length) {
+        state.scrollback = null;
+      } else {
+        view.top = top;
+        if (view.lines === view.source) {
+          view.selected = view.targets.findLastIndex(target => target.row <= top);
+          if (view.selected < 0) view.selected = undefined;
+        }
+      }
+      draw();
+      return;
+    }
     if (!state.scrollback && delta < 0) return;
     const history = state.scrollback ||= { offset: 0, lines: null };
     history.offset = Math.max(0, history.offset + delta);
@@ -490,6 +512,50 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
     const limit = Math.max(0, history.lines.length - layout.box1InnerH);
     history.offset = Math.min(history.offset, limit);
     if (!history.offset) state.scrollback = null;
+    draw();
+  };
+
+  const jumpTurn = async direction => {
+    let view = state.scrollback;
+    if (view?.pending != null) {
+      view.pending += direction;
+      return;
+    }
+    if (!view?.targets) {
+      const previous = view;
+      if (!previous && direction > 0) return;
+      view = { pending: direction };
+      state.scrollback = view;
+      const [source] = await Promise.all([
+        previous?.lines || bridge.captureChatHistory().catch(() => []),
+        refreshTurns(state),
+      ]);
+      if (state.scrollback !== view) return;
+      view.source = source;
+      view.targets = turnTargets(source, state.turnIndex?.turns);
+      direction = view.pending;
+      delete view.pending;
+      if (!view.targets.length || direction === 0) {
+        state.scrollback = previous;
+        draw();
+        return;
+      }
+      view.selected = view.targets.length;
+      if (previous?.lines) {
+        const top = source.length - previous.offset - layout.box1InnerH;
+        view.selected = view.targets.findLastIndex(target => target.row <= top);
+        if (direction < 0 && view.targets[view.selected]?.row !== top) view.selected++;
+      }
+    }
+    const selected = Math.max(0, (view.selected ?? -1) + direction);
+    const target = view.targets[selected];
+    if (!target) {
+      state.scrollback = null;
+    } else {
+      view.selected = selected;
+      view.lines = target.row == null ? turnPreview(target, layout.box1InnerW) : view.source;
+      view.top = target.row ?? 0;
+    }
     draw();
   };
 
@@ -540,6 +606,7 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
     const previous = showProviderRow(state);
     refreshActivity(state, runtimeDir, runner);
     state.telemetry = readTelemetry(runtimeDir);
+    void refreshTurns(state);
     refreshTimeline(state);
     if (initialRelay) state.telemetry.relay = true;
     if (previous !== showProviderRow(state)) resizeNative();
@@ -564,7 +631,7 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
       state.capturedLines = frame.lines;
       state.nativeCursor = frame.cursor;
       state.nativeMouse = frame.mouse;
-      if (state.scrollback && (frame.mouse || splitNativeClaudeScreen(frame.lines, frame.cursor).overlay)) {
+      if (state.scrollback && ((frame.mouse && state.scrollback.offset != null) || splitNativeClaudeScreen(frame.lines, frame.cursor).overlay)) {
         state.scrollback = null;
       }
       draw();
@@ -899,7 +966,8 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
       if (state.showSettings || !bridge) return;
       const bytes = nativeWheel(event, layout);
       if (!bytes) return;
-      if (state.nativeMouse) bridge.sendRawBytes(bytes);
+      if (state.scrollback?.pending != null) return;
+      if (state.nativeMouse && !state.scrollback?.targets) bridge.sendRawBytes(bytes);
       else void scrollChat(event.button);
       return;
     }
@@ -928,6 +996,11 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
       return;
     }
     if (state.focusArea === 2) {
+      if (bridge && (name === 'alt_up' || name === 'alt_down') &&
+          !splitNativeClaudeScreen(state.capturedLines, state.nativeCursor).overlay) {
+        void jumpTurn(name === 'alt_up' ? -1 : 1);
+        return;
+      }
       sendInput(raw);
       return;
     }
