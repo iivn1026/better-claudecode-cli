@@ -90,6 +90,7 @@ export function splitNativeClaudeScreen(capturedLines, cursor = { x: 0, y: 0, vi
     }
   }
   const workflowRows = [];
+  let interruptible = false;
   let shellCount = 0;
   let tasksFocused = false;
   const footer = [];
@@ -112,11 +113,16 @@ export function splitNativeClaudeScreen(capturedLines, cursor = { x: 0, y: 0, vi
         .replace(/\b\w/g, c => c.toUpperCase());
       rest = rest.slice(modeMatch[0].length).trim().replace(/^[·│]\s*/, '');
     }
+    const interrupt = rest.match(/(?:^\s*|\s*[·│]\s*)esc to interrupt(?=\s*[·│]|\s*$|\s{2,})/i);
+    if (interrupt) {
+      interruptible = true;
+      rest = rest.replace(interrupt[0], '').trim().replace(/^[·│]\s*/, '');
+    }
     const shell = rest.match(/(?:^\s*|[·│]\s*)(\d+)\s+shells?\b/i);
     if (shell) {
       shellCount = Number(shell[1]);
       tasksFocused = /enter to view tasks/i.test(rest);
-      rest = rest.replace(shell[0], '').replace(/(?:^|\s*[·│]\s*)(?:esc to interrupt|↓ to manage|enter to view tasks)/gi, '').trim();
+      rest = rest.replace(shell[0], '').replace(/(?:^|\s*[·│]\s*)(?:↓ to manage|enter to view tasks)/gi, '').trim();
       rest = rest.replace(/^[·│]\s*/, '');
     }
     const effortMatch = rest.match(/(?:^|\s)[●○◐◑◒◓◔◕◉⬤]?\s*(low|medium|high|xhigh|max|ultracode)(?:\s*·\s*(ultracode))?\s*·\s*\/effort\s*$/i);
@@ -133,13 +139,12 @@ export function splitNativeClaudeScreen(capturedLines, cursor = { x: 0, y: 0, vi
     }
     const agentHint = rest.match(/^\s*←\s*for\s+(?:agents?\b|ag[a-z]*…)(?:\s*[·│]\s*)?/i);
     if (agentHint) rest = rest.slice(agentHint[0].length);
-    if (!goal && !shell && !modeMatch && !effortMatch && !agentHint && !warning) footer.push(line);
+    if (!interrupt && !goal && !shell && !modeMatch && !effortMatch && !agentHint && !warning) footer.push(line);
     else if (rest.trim()) footer.push(rest.trim());
   }
   const remaining = trimTrailingEmpty(footer);
   // During output Claude may park the cursor below a recognized status footer.
-  const statusOnly = (shellCount || mode || effort || updateFailed || goalTime || workflowRows.length) &&
-    remaining.every(line => /^(?:esc to interrupt)?$/i.test(stripAnsi(line).trim()));
+  const statusOnly = !remaining.length && (interruptible || shellCount || mode || effort || updateFailed || goalTime || workflowRows.length);
   const panelBelow = emptyPrompt && !statusOnly && (cursor.y > botDiv || dropdownLines.length > 6);
   if (!/^[❯>]/.test(promptText) || hasPanelMarker || panelBelow) return overlay();
   const inputLines = [...promptLines, ...remaining];
@@ -165,6 +170,7 @@ export function splitNativeClaudeScreen(capturedLines, cursor = { x: 0, y: 0, vi
     promptTitle,
     updateFailed,
     goalTime,
+    interruptible,
     workflowRows,
     shellCount,
     tasksFocused,

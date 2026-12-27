@@ -196,11 +196,12 @@ export function renderFramedNative(state, cols, rows, theme) {
 
     const inputStart = split.cursor.area === 2 ? Math.max(0, split.cursor.y + 1 - L.box2InnerH) : 0;
     const inputSlice = split.inputLines.slice(inputStart, inputStart + L.box2InnerH);
+    const interruptHint = split.interruptible ? (en ? 'Esc to interrupt' : 'Esc 打断') : '';
     const box2 = buildCardLines({
       width: L.leftW,
       height: L.box2H,
-      title: split.promptTitle,
-      rightMeta: '',
+      title: interruptHint ? truncateWidth(split.promptTitle, L.leftW - displayWidth(interruptHint) - 8) : split.promptTitle,
+      rightMeta: interruptHint && theme.muted(interruptHint),
       lines: inputSlice,
       borderFn: bUnified,
       borderStyle,

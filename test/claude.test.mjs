@@ -410,7 +410,8 @@ test('active goal follows effort without exposing a joined update warning in the
     '✗ Auto-update failed · Run claude doctor\x1b[36m◎ /goal active (11m)\x1b[0m'];
   const nativeCursor = { x: 0, y: 4, visible: false };
   const split = splitNativeClaudeScreen(capturedLines, nativeCursor);
-  assert.deepEqual(split.inputLines, ['❯ ', 'esc to interrupt']);
+  assert.deepEqual(split.inputLines, ['❯ ']);
+  assert.equal(split.interruptible, true);
   assert.equal(split.updateFailed, true);
   const state = { capturedLines, nativeCursor, area4Tab: 4, area5Tab: 3, projectDir: '.',
     telemetry: normalizeStatusPayload({ effort: { level: 'high' } }), showResetRow: false, showKeyHintRow: false };

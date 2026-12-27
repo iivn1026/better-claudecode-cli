@@ -23,6 +23,7 @@ test('shell footer moves to Status, preserves mode and collapses after completio
     const capturedLines = screen(line);
     const split = splitNativeClaudeScreen(capturedLines, state.nativeCursor);
     assert.equal(split.tasksFocused, focused);
+    assert.equal(split.interruptible, !focused);
     assert.deepEqual(split.inputLines, ['❯ ']);
     if (focused) assert.equal(split.mode, 'Bypass Permissions');
     const frame = renderFramedNative({ ...state, capturedLines }, 115, 31, theme);
@@ -75,4 +76,19 @@ test('native shell manager remains in area 1 and preserves the prompt in area 2'
   assert.match(frame.lines[frame.layout.box1H + 1], /❯ draft/);
   assert.match(frame.lines.join('\n'), /x to stop/);
   assert.doesNotMatch(frame.lines.join('\n'), /private/);
+});
+
+test('interrupt hint stays on the prompt border and disappears on idle', () => {
+  const capturedLines = [border + ' long-session-name-for-a-narrow-terminal ─', '❯ draft', border,
+    '\x1b[90mesc to interrupt\x1b[0m'];
+  const colored = getTheme('nord', true);
+  for (const [language, hint] of [['en', 'Esc to interrupt'], ['zh', 'Esc 打断']]) {
+    const { lines, layout } = renderFramedNative({ ...state, language, capturedLines }, 60, 30, colored);
+    assert.ok(lines[layout.box1H].includes(colored.muted(hint)));
+    assert.equal(layout.box2InnerH, 1);
+    assert.match(lines[layout.box1H + 1], /draft/);
+  }
+  capturedLines.pop();
+  const idle = renderFramedNative({ ...state, capturedLines }, 60, 30, theme);
+  assert.doesNotMatch(idle.lines.join(''), /Esc to interrupt/i);
 });
