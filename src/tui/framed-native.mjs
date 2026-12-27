@@ -463,7 +463,11 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
   });
 
   let layout = initialLayout;
+  let hidden = false;
+  let focusRevision = 0;
   const draw = () => {
+    // Background terminal writes give iTerm2's activity spinner priority over the dot.
+    if (hidden) return;
     const theme = getTheme(themeName, useColor);
     if (colsNow() < 60 || rowsNow() < 20) {
       const hint = state.language === 'en' ? 'Resize terminal to 60×20' : '请将窗口调至至少 60×20';
@@ -1006,7 +1010,18 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
   bridge?.on('dirty', () => { void syncNativeFrame(); });
   bridge?.on('exit', cleanupAndExit);
   bridge?.start();
-  screen.enter({ focusEvents: false });
+  const onFocus = async focused => {
+    if (!tabStatus) return;
+    const revision = ++focusRevision;
+    hidden = !focused;
+    if (!focused) {
+      const visible = await tabStatus.isTabVisible();
+      if (revision !== focusRevision || !visible || exiting) return;
+      hidden = false;
+    }
+    draw();
+  };
+  screen.enter({ focusEvents: Boolean(tabStatus) });
   process.stdout.write('\x1b[?1000h\x1b[?1006h\x1b[?2004h');
   refreshFast();
   void refreshHeavy();
@@ -1016,6 +1031,7 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
   if (process.stdin.isTTY) process.stdin.setRawMode(true);
   process.stdin.resume();
   process.stdin.on('data', createFramedInput(event => {
+    if (hidden) void onFocus(true);
     const { name, raw } = event;
     if (colsNow() < 60 || rowsNow() < 20) {
       if (name === 'ctrl_c') cleanupAndExit();
@@ -1107,7 +1123,7 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
     state.showHelp = false;
     state.focusArea = 2;
     draw();
-  }));
+  }, onFocus));
 
   process.on('SIGINT', cleanupAndExit);
   process.on('SIGTERM', cleanupAndExit);

@@ -87,7 +87,7 @@ const framedKeys = new Map([
 ]);
 
 // Keep native byte sequences intact, even when a read splits a mouse report or UTF-8 character.
-export function createFramedInput(dispatch) {
+export function createFramedInput(dispatch, onFocus) {
   let pending = '';
   let timer;
   let pasting = false;
@@ -124,7 +124,10 @@ export function createFramedInput(dispatch) {
         }
         continue;
       }
-      if (token === '\x1b[I' || token === '\x1b[O') continue;
+      if (token === '\x1b[I' || token === '\x1b[O') {
+        onFocus?.(token === '\x1b[I');
+        continue;
+      }
       const raw = Buffer.from(token, 'latin1');
       if (raw[0] >= 32 && raw[0] !== 127) {
         dispatch({ type: 'text', raw });

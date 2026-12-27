@@ -93,21 +93,36 @@ export function createTabStatus(env = process.env) {
   ].find(path => existsSync(path));
   if (!binary) return null;
 
-  let current = 'idle';
-  let desired = current;
+  let desired = 'idle';
+  let sentColor = dotColors.idle;
+  let dim = false;
+  let pulse;
+  const options = { timeout: 1000, killSignal: 'SIGKILL' };
   let pending;
   let closed = false;
 
+  const desiredColor = () => dim ? '#926b00' : dotColors[desired];
+
   function flush() {
-    if (pending || desired === current) return pending;
-    current = desired;
-    const color = dotColors[current];
+    const color = desiredColor();
+    if (pending || sentColor === color) return pending;
+    sentColor = color;
+    const status = desired;
     pending = runHelper(binary, [
-      'set-status', '--session', session, '--status', current,
-      '--dot-color', color, '--text-color', color, '--detail', '',
-      '--turn-open', String(current === 'working'), '--progress', 'stopped',
-    ], { timeout: 1000, killSignal: 'SIGKILL' }).catch(() => {
-      // iTerm2 may deny automation. Keep the terminal usable and avoid per-frame retries.
+      'set-status', '--session', session, '--status', status,
+      '--dot-color', color, '--text-color', dotColors[status], '--detail', '',
+      '--turn-open', String(status === 'working'), '--progress', 'stopped',
+    ], options).then(() => {
+      if (!closed && desired === 'working' && status === desired && color === desiredColor()) {
+        pulse = setTimeout(() => {
+          dim = !dim;
+          flush();
+        }, 650).unref();
+      }
+    }, () => {
+      // Do not repeatedly launch a missing or unauthorized helper.
+      dim = false;
+      sentColor = dotColors[status];
     }).then(() => {
       pending = undefined;
       return flush();
@@ -115,16 +130,33 @@ export function createTabStatus(env = process.env) {
     return pending;
   }
 
+  function update(status) {
+    if (closed || desired === status) return pending;
+    clearTimeout(pulse);
+    dim = false;
+    desired = status;
+    return flush();
+  }
+
   return {
-    update(status) {
-      if (closed || desired === status) return;
-      desired = status;
-      flush();
+    update,
+    async isTabVisible() {
+      // Losing focus to another app or a split pane can leave this tab visible.
+      const readId = async name => {
+        const { stdout } = await runHelper(binary, ['session', 'get-var', name, '--session', session], options);
+        return stdout.trim();
+      };
+      try {
+        const [own, selected] = await Promise.all([readId('tab.id'), readId('tab.window.currentTab.id')]);
+        return /^\d+$/.test(own) && own === selected;
+      } catch {
+        return false;
+      }
     },
     close() {
+      const finalUpdate = update('idle');
       closed = true;
-      desired = 'idle';
-      return flush();
+      return finalUpdate;
     },
   };
 }
