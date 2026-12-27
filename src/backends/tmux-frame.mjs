@@ -113,7 +113,7 @@ export function splitNativeClaudeScreen(capturedLines, cursor = { x: 0, y: 0, vi
         .replace(/\b\w/g, c => c.toUpperCase());
       rest = rest.slice(modeMatch[0].length).trim().replace(/^[·│]\s*/, '');
     }
-    const interrupt = rest.match(/(?:^\s*|\s*[·│]\s*)esc to interrupt(?=\s*[·│]|\s*$|\s{2,})/i);
+    const interrupt = rest.match(/(?:^\s*|\s*[·│]\s*)(?:esc\s+to\s+interrupt|(?:按下?\s*)?esc\s*(?:键\s*)?(?:以|可)?(?:打断|中断))(?=\s*[·│]|\s*$|\s{2,})/i);
     if (interrupt) {
       interruptible = true;
       rest = rest.replace(interrupt[0], '').trim().replace(/^[·│]\s*/, '');

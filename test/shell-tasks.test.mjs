@@ -79,16 +79,19 @@ test('native shell manager remains in area 1 and preserves the prompt in area 2'
 });
 
 test('interrupt hint stays on the prompt border and disappears on idle', () => {
-  const capturedLines = [border + ' long-session-name-for-a-narrow-terminal ─', '❯ draft', border,
-    '\x1b[90mesc to interrupt\x1b[0m'];
+  const capturedLines = [border + ' long-session-name-for-a-narrow-terminal ─', '❯ draft', border];
   const colored = getTheme('nord', true);
-  for (const [language, hint] of [['en', 'Esc to interrupt'], ['zh', 'Esc 打断']]) {
-    const { lines, layout } = renderFramedNative({ ...state, language, capturedLines }, 60, 30, colored);
-    assert.ok(lines[layout.box1H].includes(colored.muted(hint)));
-    assert.equal(layout.box2InnerH, 1);
-    assert.match(lines[layout.box1H + 1], /draft/);
+  for (const nativeHint of ['esc to interrupt', 'Esc 打断', '按 Esc 以中断', '按下 Esc 键中断']) {
+    capturedLines.push('\x1b[90m' + nativeHint + '\x1b[0m');
+    for (const [language, hint] of [['en', 'Esc to interrupt'], ['zh', 'Esc 打断']]) {
+      const { lines, layout } = renderFramedNative({ ...state, language, capturedLines }, 60, 30, colored);
+      assert.ok(lines[layout.box1H].includes(colored.muted(hint)));
+      assert.equal(layout.box2InnerH, 1);
+      assert.match(lines[layout.box1H + 1], /draft/);
+    }
+    capturedLines.pop();
   }
-  capturedLines.pop();
+  assert.deepEqual(splitNativeClaudeScreen(screen('Esc 返回')).inputLines, ['❯ ', 'Esc 返回']);
   const idle = renderFramedNative({ ...state, capturedLines }, 60, 30, theme);
   assert.doesNotMatch(idle.lines.join(''), /Esc to interrupt/i);
 });
