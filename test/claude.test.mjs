@@ -404,6 +404,26 @@ test('metrics and session headers show the same full effort across tabs', () => 
   assert.ok(!lines.join('').includes(' Max '));
 });
 
+test('active goal follows effort without exposing a joined update warning in the prompt', () => {
+  const border = '─'.repeat(60);
+  const capturedLines = [border, '❯ ', border, '⏵⏵ bypass permissions on · esc to interrupt',
+    '✗ Auto-update failed · Run claude doctor\x1b[36m◎ /goal active (11m)\x1b[0m'];
+  const nativeCursor = { x: 0, y: 4, visible: false };
+  const split = splitNativeClaudeScreen(capturedLines, nativeCursor);
+  assert.deepEqual(split.inputLines, ['❯ ', 'esc to interrupt']);
+  assert.equal(split.updateFailed, true);
+  const state = { capturedLines, nativeCursor, area4Tab: 4, area5Tab: 3, projectDir: '.',
+    telemetry: normalizeStatusPayload({ effort: { level: 'high' } }), showResetRow: false, showKeyHintRow: false };
+  const frame = width => renderFramedNative(state, width, 30, getTheme('nord', false)).lines;
+  assert.match(frame(140).at(-3), /! · Bypass Permissions · High · ⚑ \(11m\)/);
+  assert.match(frame(60).at(-3), /High ⚑ \(11m\)/);
+  capturedLines[4] = '● high · /effort · ◎ /goal active (1h 2m)';
+  assert.match(frame(140).at(-3), /High · ⚑ \(1h 2m\)/);
+  capturedLines.pop();
+  assert.doesNotMatch(frame(140).join(''), /⚑/);
+  assert.deepEqual(splitNativeClaudeScreen([border, '❯ /goal active (5m)', border]).inputLines, ['❯ /goal active (5m)']);
+});
+
 test('named sessions preserve the prompt, permission mode and scrollback after resume', () => {
   const border = '─'.repeat(48);
   const title = border + ' \x1b[90mrelease-v1-2-1\x1b[0m ─';

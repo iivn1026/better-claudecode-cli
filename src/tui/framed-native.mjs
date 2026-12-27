@@ -12,7 +12,7 @@ import { join, resolve } from 'node:path';
 import { ensureDir, getRuntimeDir, readJsonSafe, writeJsonAtomic } from '../core/paths.mjs';
 import { loadConfig, saveConfig } from '../core/config.mjs';
 import { getTheme, colorAllowed, nextTheme } from '../core/themes.mjs';
-import { stripAnsi, truncateWidth } from '../core/text.mjs';
+import { displayWidth, stripAnsi, truncateWidth } from '../core/text.mjs';
 import { normalizeStatusPayload, previewPayload, readTelemetry, buildKeybindingHint, buildMetricsRow, buildQuotaCountdownRow } from '../statusline/index.mjs';
 import { FileTreeStore } from '../data/fs-tree.mjs';
 import { readGitInfo, readFileDiffSummary, checkoutBranch } from '../data/git.mjs';
@@ -250,12 +250,17 @@ export function renderFramedNative(state, cols, rows, theme) {
     split.updateFailed && theme.warn('!'),
     split.mode && theme.warn(split.mode),
     effort && theme.accent(effort),
+    split.goalTime && theme.accent('⚑ (' + split.goalTime + ')'),
     split.ultracode && theme.accent('Ultracode'),
   ];
+  let statusTitle = statusLabels.filter(Boolean).join(' · ');
+  if (split.goalTime && displayWidth(statusTitle) > L.leftW - 6) {
+    statusTitle = statusTitle.replace('Bypass Permissions', 'Bypass').replaceAll(' · ', ' ');
+  }
   const box3 = buildCardLines({
     width: L.leftW,
     height: L.box3H,
-    title: statusLabels.filter(Boolean).join(' · '),
+    title: statusTitle,
     rightMeta: [split.mode && 'Shift+Tab', (effort || split.ultracode) && '/effort'].filter(Boolean).join(' · '),
     lines: box3Lines,
     borderFn: bUnified,

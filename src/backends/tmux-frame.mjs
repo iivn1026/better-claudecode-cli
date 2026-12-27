@@ -77,6 +77,7 @@ export function splitNativeClaudeScreen(capturedLines, cursor = { x: 0, y: 0, vi
   let ultracode = /^ultracode$/i.test(title);
   const promptTitle = ultracode ? '' : title;
   let updateFailed = false;
+  let goalTime = '';
   // tmux can wrap the effort label mid-word after a terminal resize.
   for (let i = 0; i + 1 < dropdownLines.length; i++) {
     const first = stripAnsi(dropdownLines[i]);
@@ -101,8 +102,11 @@ export function splitNativeClaudeScreen(capturedLines, cursor = { x: 0, y: 0, vi
       workflowRows.push(line.trim());
       continue;
     }
-    const modeMatch = text.match(/^\s*[⏵▶⏩»►⏸⏭›>●○\uFE0F\s]*((?:auto|plan|manual|manul) mode|accept edits|bypass permissions|dont ask|don't ask)(?:\s+on)?(?=\s|$)(?:\s*\(shift\+tab to cycle\))?/i);
-    let rest = text;
+    // Claude can append the goal directly to "claude doctor" without a space.
+    const goal = text.match(/(?:\s*[·│]\s*)?(?:[◎◉⦿⊚◯○]\s*|(?:^|\s+))\/goal\s+active\s*\((\d+(?:\.\d+)?[dhms](?:\s*\d+[hms])*)\)\s*$/i);
+    if (goal) goalTime = goal[1];
+    let rest = goal ? text.slice(0, goal.index).trimEnd() : text;
+    const modeMatch = rest.match(/^\s*[⏵▶⏩»►⏸⏭›>●○\uFE0F\s]*((?:auto|plan|manual|manul) mode|accept edits|bypass permissions|dont ask|don't ask)(?:\s+on)?(?=\s|$)(?:\s*\(shift\+tab to cycle\))?/i);
     if (modeMatch) {
       mode = modeMatch[1].toLowerCase().replace(/ mode$/, '').replace(/^manul$/, 'manual')
         .replace(/\b\w/g, c => c.toUpperCase());
@@ -129,12 +133,12 @@ export function splitNativeClaudeScreen(capturedLines, cursor = { x: 0, y: 0, vi
     }
     const agentHint = rest.match(/^\s*←\s*for\s+(?:agents?\b|ag[a-z]*…)(?:\s*[·│]\s*)?/i);
     if (agentHint) rest = rest.slice(agentHint[0].length);
-    if (!shell && !modeMatch && !effortMatch && !agentHint && !warning) footer.push(line);
+    if (!goal && !shell && !modeMatch && !effortMatch && !agentHint && !warning) footer.push(line);
     else if (rest.trim()) footer.push(rest.trim());
   }
   const remaining = trimTrailingEmpty(footer);
   // During output Claude may park the cursor below a recognized status footer.
-  const statusOnly = (shellCount || mode || effort || updateFailed || workflowRows.length) &&
+  const statusOnly = (shellCount || mode || effort || updateFailed || goalTime || workflowRows.length) &&
     remaining.every(line => /^(?:esc to interrupt)?$/i.test(stripAnsi(line).trim()));
   const panelBelow = emptyPrompt && !statusOnly && (cursor.y > botDiv || dropdownLines.length > 6);
   if (!/^[❯>]/.test(promptText) || hasPanelMarker || panelBelow) return overlay();
@@ -160,6 +164,7 @@ export function splitNativeClaudeScreen(capturedLines, cursor = { x: 0, y: 0, vi
     ultracode,
     promptTitle,
     updateFailed,
+    goalTime,
     workflowRows,
     shellCount,
     tasksFocused,
