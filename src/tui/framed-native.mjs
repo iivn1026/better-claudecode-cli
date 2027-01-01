@@ -21,6 +21,8 @@ import { discoverScripts, runScriptInline } from '../data/scripts.mjs';
 import { conversationOwner } from '../data/history.mjs';
 import { splitNativeClaudeScreen, TmuxNativeBridge } from '../backends/tmux-frame.mjs';
 import { buildCardLines, formatAddDirCommand, formatCompactTabs, ScreenBuffer } from './renderer.mjs';
+import { copyToClipboard } from '../backends/clipboard.mjs';
+import { startSelection, selectChat } from './chat-selection.mjs';
 import { createFramedInput } from './input.mjs';
 import { renderFilesPane } from './panes/area4-files.mjs';
 import { renderGitPane } from './panes/area4-git.mjs';
@@ -99,6 +101,7 @@ function showProviderRow(state) {
 export function renderFramedNative(state, cols, rows, theme) {
   const cursor = state.nativeCursor || { x: 0, y: 0, visible: true };
   const split = state.taskPanel || splitNativeClaudeScreen(state.capturedLines || [], cursor);
+  const selectable = !state.showSettings && !split.overlay;
   const workflowRows = (split.workflowRows || []).slice(0, 3);
   const inputContentRows = split.overlay ? 1 : Math.max(1, split.inputLines.length);
   const showResetRow = showProviderRow(state);
@@ -272,7 +275,7 @@ export function renderFramedNative(state, cols, rows, theme) {
   const leftCol = [...leftTop, ...box3];
 
   if (L.sidebarCollapsed) {
-    return { lines: leftCol, cursorPos, layout: L };
+    return { lines: leftCol, cursorPos, layout: L, selectable };
   }
 
   // Box 4: Multifunction 1 ([目录][2][3][4])
@@ -351,7 +354,7 @@ export function renderFramedNative(state, cols, rows, theme) {
     out.push((leftCol[i] ?? ' '.repeat(L.leftW)) + gap + (rightCol[i] ?? ' '.repeat(L.rightW)));
   }
 
-  return { lines: out, cursorPos, layout: L };
+  return { lines: out, cursorPos, layout: L, selectable };
 }
 
 export function nativeWheel(event, layout) {
@@ -463,11 +466,18 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
   });
 
   let layout = initialLayout;
+  let selectable = false;
+  let selection = null;
+  let selectionTimer;
+  const cancelSelection = () => {
+    clearTimeout(selectionTimer);
+    selection = null;
+  };
   let hidden = false;
   let focusRevision = 0;
   const draw = () => {
     // Background terminal writes give iTerm2's activity spinner priority over the dot.
-    if (hidden) return;
+    if (hidden || selection) return;
     const theme = getTheme(themeName, useColor);
     if (colsNow() < 60 || rowsNow() < 20) {
       const hint = state.language === 'en' ? 'Resize terminal to 60×20' : '请将窗口调至至少 60×20';
@@ -475,7 +485,8 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
       return;
     }
 
-    const { lines, cursorPos, layout: renderedLayout } = renderFramedNative(state, colsNow(), rowsNow(), theme);
+    const { lines, cursorPos, layout: renderedLayout, selectable: canSelect } = renderFramedNative(state, colsNow(), rowsNow(), theme);
+    selectable = canSelect;
     layout = renderedLayout;
     screen.render(lines, cursorPos);
   };
@@ -486,6 +497,31 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { state.toast = ''; draw(); }, 2200);
     draw();
+  };
+
+  const handleSelection = event => {
+    if (event.phase === 'down') {
+      cancelSelection();
+      if (selectable) selection = startSelection(screen.prevLines, layout, event);
+    }
+    if (!selection) return;
+    clearTimeout(selectionTimer);
+    if (event.phase === 'up') {
+      const { text } = selectChat(selection, event);
+      cancelSelection();
+      if (!text) return draw();
+      if (copyToClipboard(text)) showToast('已复制', 'Copied');
+      else showToast('剪贴板不可用', 'Clipboard unavailable');
+      return;
+    }
+    if (event.phase === 'drag') {
+      screen.render(selectChat(selection, event).lines, { visible: false });
+    }
+    // A release outside the window may never reach the terminal.
+    selectionTimer = setTimeout(() => {
+      cancelSelection();
+      draw();
+    }, 15000);
   };
 
   const scrollChat = async button => {
@@ -691,6 +727,7 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
   };
 
   const resizeNative = () => {
+    cancelSelection();
     state.scrollback = null;
     const L = computeFramedLayout(colsNow(), rowsNow(), {
       sidebarCollapsed: state.sidebarCollapsed,
@@ -715,7 +752,7 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
     try { bridge?.close(); } catch {}
     try { process.stdin.setRawMode(false); } catch {}
     process.stdin.pause();
-    process.stdout.write('\x1b[?2004l\x1b[?1006l\x1b[?1000l');
+    process.stdout.write('\x1b[?2004l\x1b[?1006l\x1b[?1002l');
     screen.leave();
     await tabStatus?.close();
     process.exit(0);
@@ -1014,6 +1051,7 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
     if (!tabStatus) return;
     const revision = ++focusRevision;
     hidden = !focused;
+    if (hidden) cancelSelection();
     if (!focused) {
       const visible = await tabStatus.isTabVisible();
       if (revision !== focusRevision || !visible || exiting) return;
@@ -1022,7 +1060,7 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
     draw();
   };
   screen.enter({ focusEvents: Boolean(tabStatus) });
-  process.stdout.write('\x1b[?1000h\x1b[?1006h\x1b[?2004h');
+  process.stdout.write('\x1b[?1002h\x1b[?1006h\x1b[?2004h');
   refreshFast();
   void refreshHeavy();
   draw();
@@ -1036,6 +1074,11 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
     if (colsNow() < 60 || rowsNow() < 20) {
       if (name === 'ctrl_c') cleanupAndExit();
       return;
+    }
+    if (event.type === 'selection') return handleSelection(event);
+    if (selection) {
+      cancelSelection();
+      draw();
     }
     if (demo && name === 'ctrl_c') return cleanupAndExit();
     if (state.openTasksUntil) state.openTasksUntil = 0;

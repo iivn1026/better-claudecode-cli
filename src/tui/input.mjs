@@ -119,6 +119,10 @@ export function createFramedInput(dispatch, onFocus) {
       const mouse = token.match(/^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/);
       if (mouse) {
         const [, button, x, y, action] = mouse;
+        if (button === '0' || button === '32') {
+          const phase = action === 'm' ? 'up' : button === '32' ? 'drag' : 'down';
+          dispatch({ type: 'selection', phase, x: Number(x), y: Number(y) });
+        }
         if (action === 'M' && [64, 65].includes(Number(button) & ~28)) {
           dispatch({ type: 'wheel', button: Number(button), x: Number(x), y: Number(y) });
         }
