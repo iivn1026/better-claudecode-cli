@@ -191,6 +191,7 @@ export function renderFramedNative(state, cols, rows, theme) {
       height: L.box1H,
       title,
       rightMeta: state.shellView || state.taskPanel ? (en ? 'Background' : '后台任务') : history?.offset ? '↑ ' + history.offset : '',
+      bottomRight: state.copyNotice,
       lines: body,
       borderFn: bUnified,
       borderStyle,
@@ -442,6 +443,7 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
   }
 
   let toastTimer = null;
+  let copyTimer;
   const screen = new ScreenBuffer(process.stdout);
   const tabStatus = demo ? null : createTabStatus(env);
 
@@ -510,8 +512,17 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
       const { text } = selectChat(selection, event);
       cancelSelection();
       if (!text) return draw();
-      if (copyToClipboard(text)) showToast('已复制', 'Copied');
-      else showToast('剪贴板不可用', 'Clipboard unavailable');
+      const en = state.language === 'en';
+      const theme = getTheme(themeName, useColor);
+      state.copyNotice = copyToClipboard(text)
+        ? theme.ok(en ? 'Copied' : '已复制')
+        : theme.warn(en ? 'Clipboard unavailable' : '剪贴板不可用');
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        state.copyNotice = '';
+        draw();
+      }, 2200);
+      draw();
       return;
     }
     if (event.phase === 'drag') {
@@ -744,6 +755,7 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
   const cleanupAndExit = async () => {
     if (exiting) return;
     exiting = true;
+    clearTimeout(copyTimer);
     clearInterval(fastTimer);
     clearInterval(slowTimer);
     clearInterval(captureTimer);

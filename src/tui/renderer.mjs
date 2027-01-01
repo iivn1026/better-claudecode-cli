@@ -58,6 +58,7 @@ export function buildCardLines({
   height,
   title = '',
   rightMeta = '',
+  bottomRight = '',
   lines = [],
   borderFn,
   titleFn = s => s,
@@ -106,7 +107,13 @@ export function buildCardLines({
     out.push(`${pad}${borderFn(g.v)} ${content} ${borderFn(g.v)}`);
   }
 
-  out.push(pad + borderFn(g.bl + g.h.repeat(Math.max(0, safeW - 2)) + g.br));
+  if (bottomRight) {
+    const label = truncateWidth(bottomRight, safeW - 6);
+    const fill = g.h.repeat(safeW - displayWidth(label) - 5);
+    out.push(pad + borderFn(g.bl + fill) + ' ' + label + ' ' + borderFn(g.h + g.br));
+  } else {
+    out.push(pad + borderFn(g.bl + g.h.repeat(safeW - 2) + g.br));
+  }
   return out;
 }
 
