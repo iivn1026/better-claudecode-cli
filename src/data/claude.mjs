@@ -1,4 +1,4 @@
-import { open } from 'node:fs/promises';
+import { projectHistory } from './session-review.mjs';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { cleanInlineText } from '../core/text.mjs';
@@ -46,35 +46,31 @@ export function parseClaudeHistory(text, cwd) {
       id, title: cleanInlineText(entry.display, 140), workspacePath: cwd,
       workspaceName: basename(cwd), modifiedAt: entry.timestamp,
     });
-    if (rows.length === 30) break;
   }
   return rows;
 }
 
-// Read only the tail of the local prompt history, never full transcripts.
 export async function refreshClaudeHistory(state, env) {
-  if (state.area5Tab !== state.historyTab || state.historyLoading) return;
+  if (state.area5Tab !== state.historyTab) return;
   const cwd = state.projectDir;
-  const dir = env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
+  if (state.historyJob?.cwd === cwd) return;
+  state.historyJob?.abort();
+  const job = state.historyJob = new AbortController();
+  job.cwd = cwd;
   state.historyLoading = true;
-  let file;
   try {
-    file = await open(join(dir, 'history.jsonl'), 'r');
-    const { size } = await file.stat();
-    const buffer = Buffer.alloc(Math.min(size, 512 * 1024));
-    const { bytesRead } = await file.read(buffer, 0, buffer.length, size - buffer.length);
-    if (state.projectDir !== cwd || state.area5Tab !== state.historyTab) return;
+    const items = await projectHistory({ cwd, env, telemetry: state.telemetry, signal: job.signal });
+    if (job.signal.aborted || state.projectDir !== cwd || state.area5Tab !== state.historyTab) return;
     const selected = state.history[state.cursor5]?.id;
-    state.history = parseClaudeHistory(buffer.toString('utf8', 0, bytesRead), cwd);
-    state.cursor5 = Math.max(0, state.history.findIndex(row => row.id === selected));
+    state.history = items;
+    state.cursor5 = Math.max(0, items.findIndex(row => row.id === selected));
     state.historyError = false;
-  } catch (error) {
-    if (state.projectDir === cwd) {
-      state.history = [];
-      state.historyError = error.code !== 'ENOENT';
-    }
+  } catch {
+    if (!job.signal.aborted && state.projectDir === cwd) state.historyError = true;
   } finally {
-    state.historyLoading = false;
-    await file?.close().catch(() => {});
+    if (state.historyJob === job) {
+      state.historyJob = null;
+      state.historyLoading = false;
+    }
   }
 }

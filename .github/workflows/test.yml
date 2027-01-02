@@ -32,7 +32,7 @@ jobs:
         run: |
           export BCC_SHELL_RC="$RUNNER_TEMP/test.bashrc"
           npm pack
-          npm install -g --prefix "$HOME/.local" ./better-claudecode-cli-0.1.0.tgz
+          npm install -g --prefix "$HOME/.local" ./better-claudecode-cli-0.2.0.tgz
           "$HOME/.local/bin/better-claudecode-cli" install
           bash -c 'source "$BCC_SHELL_RC" && test "$(type -t claude)" = function'
           "$HOME/.local/bin/better-claudecode-cli" --demo --snapshot --no-color
@@ -48,7 +48,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $env:BCC_SHELL_RC = Join-Path $env:RUNNER_TEMP 'test profile.ps1'
           npm.cmd pack
-          npm.cmd install -g --prefix "$env:APPDATA\npm" .\better-claudecode-cli-0.1.0.tgz
+          npm.cmd install -g --prefix "$env:APPDATA\npm" .\better-claudecode-cli-0.2.0.tgz
           $deck = "$env:APPDATA\npm\better-claudecode-cli.cmd"
           & $deck install
           . $env:BCC_SHELL_RC

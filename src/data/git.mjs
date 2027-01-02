@@ -1,20 +1,23 @@
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 
-function runGit(cwd, args, timeout = 1500) {
+const execute = promisify(execFile);
+
+async function runGit(cwd, args, timeout = 1500) {
   try {
-    return execFileSync('git', args, {
+    return (await execute('git', args, {
       cwd,
       timeout,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
-    }).trimEnd();
+    })).stdout.trimEnd();
   } catch {
     return null;
   }
 }
 
-export function readGitInfo(cwd) {
-  const statusRaw = runGit(cwd, ['-c', 'core.quotepath=false', 'status', '--porcelain=v2', '-b']);
+export async function readGitInfo(cwd) {
+  const statusRaw = await runGit(cwd, ['-c', 'core.quotepath=false', 'status', '--porcelain=v2', '-b']);
   if (statusRaw === null) {
     return {
       isRepo: false,
@@ -52,7 +55,7 @@ export function readGitInfo(cwd) {
     }
   }
 
-  const branchRaw = runGit(cwd, ['branch', '--format=%(HEAD)\t%(refname:short)']) || '';
+  const branchRaw = await runGit(cwd, ['branch', '--format=%(HEAD)\t%(refname:short)']) || '';
   const branches = branchRaw
     .split(/\r?\n/)
     .filter(Boolean)
@@ -62,7 +65,7 @@ export function readGitInfo(cwd) {
     })
     .filter(b => b.name);
 
-  const logRaw = runGit(cwd, ['log', '-n', '6', '--pretty=format:%h\t%s']) || '';
+  const logRaw = await runGit(cwd, ['log', '-n', '6', '--pretty=format:%h\t%s']) || '';
   const commits = logRaw
     .split(/\r?\n/)
     .filter(Boolean)
@@ -82,20 +85,20 @@ export function readGitInfo(cwd) {
   };
 }
 
-export function readFileDiffSummary(cwd, filePath) {
+export async function readFileDiffSummary(cwd, filePath) {
   if (!filePath) return '';
-  const diff = runGit(cwd, ['diff', '--stat', '--', filePath]) ||
-    runGit(cwd, ['diff', '--cached', '--stat', '--', filePath]) ||
+  const diff = await runGit(cwd, ['diff', '--stat', '--', filePath]) ||
+    await runGit(cwd, ['diff', '--cached', '--stat', '--', filePath]) ||
     '';
   if (diff) return diff;
-  const full = runGit(cwd, ['diff', '-U1', '--', filePath]);
+  const full = await runGit(cwd, ['diff', '-U1', '--', filePath]);
   return full ? full.split(/\r?\n/).slice(0, 8).join('\n') : '(untracked or no text diff)';
 }
 
-export function checkoutBranch(cwd, branch) {
+export async function checkoutBranch(cwd, branch) {
   if (!branch) return { ok: false, error: 'Missing branch' };
   try {
-    execFileSync('git', ['checkout', branch], {
+    await execute('git', ['checkout', branch], {
       cwd,
       timeout: 4000,
       encoding: 'utf8',
@@ -104,5 +107,20 @@ export function checkoutBranch(cwd, branch) {
     return { ok: true };
   } catch (err) {
     return { ok: false, error: String(err?.stderr || err?.message || 'checkout failed').trim().slice(0, 80) };
+  }
+}
+
+export async function refreshGit(state) {
+  const root = state.tree.rootDir;
+  const version = state.gitVersion = (state.gitVersion || 0) + 1;
+  const result = await readGitInfo(root);
+  if (state.tree.rootDir === root && state.gitVersion === version) state.git = result;
+}
+
+export async function previewGitFile(state, file) {
+  const root = state.tree.rootDir;
+  const summary = await readFileDiffSummary(root, file.path);
+  if (state.tree.rootDir === root && state.area4Tab === 1 && state.git.files[state.cursor]?.path === file.path) {
+    state.gitDiffText = summary;
   }
 }

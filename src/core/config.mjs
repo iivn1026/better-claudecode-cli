@@ -7,6 +7,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   theme: 'tokyo-night',
   statusLineStyle: 'card',
   sidebarWidthPercent: 40,
+  topPercent: 52,
   borderStyle: 'rounded',
   showResetRow: true,
   showKeyHintRow: true,
@@ -26,6 +27,7 @@ export function loadConfig(env = process.env) {
     language: cfg.language === 'en' ? 'en' : DEFAULT_CONFIG.language,
     theme: isValidTheme(cfg.theme) ? cfg.theme : DEFAULT_CONFIG.theme,
     statusLineStyle: cfg.statusLineStyle === 'compact' ? 'compact' : 'card',
+    topPercent: Number.isInteger(cfg.topPercent) && cfg.topPercent >= 30 && cfg.topPercent <= 70 ? cfg.topPercent : 52,
     sidebarWidthPercent: Number.isInteger(cfg.sidebarWidthPercent) && cfg.sidebarWidthPercent >= 18 && cfg.sidebarWidthPercent <= 55
       ? cfg.sidebarWidthPercent
       : DEFAULT_CONFIG.sidebarWidthPercent,
@@ -41,7 +43,7 @@ export function loadConfig(env = process.env) {
 }
 
 export function saveConfig(partial, env = process.env) {
-  const merged = { ...loadConfig(env), ...partial };
+  const merged = { ...readJsonSafe(getConfigPath(env), {}), ...loadConfig(env), ...partial };
   if (!isValidTheme(merged.theme)) merged.theme = DEFAULT_CONFIG.theme;
   if (!['card', 'compact'].includes(merged.statusLineStyle)) merged.statusLineStyle = DEFAULT_CONFIG.statusLineStyle;
   if (!['rounded', 'square', 'double'].includes(merged.borderStyle)) merged.borderStyle = DEFAULT_CONFIG.borderStyle;

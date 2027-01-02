@@ -1,369 +1,42 @@
+import { commandFrame, createCommands } from './commands.mjs';
+import { createReview, handleSessionKey } from './review.mjs';
+import { serializeRefresh, scheduleRefresh } from './refresh.mjs';
 import { shellRows, shellOutput } from '../data/shell-tasks.mjs';
-import { nativeTaskPanel, nativeTaskLines, shellDetail } from './panes/shell-detail.mjs';
-import { refreshTurns, promptRows, turnTargets, turnPreview } from '../data/chat-turns.mjs';
+import { nativeTaskPanel } from './panes/shell-detail.mjs';
+import { createTurnNavigation } from './turn-navigation.mjs';
+import { refreshTurns } from '../data/chat-turns.mjs';
 import { refreshTimeline } from '../data/timeline.mjs';
 import { openArtifact } from '../data/turn-files.mjs';
-import { renderTurnFiles } from './panes/turn-files.mjs';
 import { refreshClaudeHistory, usesRelay } from '../data/claude.mjs';
 import { StringDecoder } from 'node:string_decoder';
 import { randomUUID } from 'node:crypto';
-import { existsSync, statSync, watch } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { ensureDir, getRuntimeDir, readJsonSafe, writeJsonAtomic } from '../core/paths.mjs';
 import { loadConfig, saveConfig } from '../core/config.mjs';
 import { getTheme, colorAllowed, nextTheme } from '../core/themes.mjs';
-import { displayWidth, stripAnsi, truncateWidth } from '../core/text.mjs';
-import { normalizeStatusPayload, previewPayload, readTelemetry, buildKeybindingHint, buildMetricsRow, buildQuotaCountdownRow } from '../statusline/index.mjs';
+import { stripAnsi, truncateWidth } from '../core/text.mjs';
+import { normalizeStatusPayload, previewPayload, readTelemetry } from '../statusline/index.mjs';
 import { FileTreeStore } from '../data/fs-tree.mjs';
-import { readGitInfo, readFileDiffSummary, checkoutBranch } from '../data/git.mjs';
+import { refreshGit, previewGitFile, checkoutBranch } from '../data/git.mjs';
 import { loadBookmarks, toggleBookmark, removeBookmark } from '../data/bookmarks.mjs';
 import { discoverScripts, runScriptInline } from '../data/scripts.mjs';
 import { conversationOwner } from '../data/history.mjs';
 import { splitNativeClaudeScreen, TmuxNativeBridge } from '../backends/tmux-frame.mjs';
-import { buildCardLines, formatAddDirCommand, formatCompactTabs, ScreenBuffer } from './renderer.mjs';
+import { formatAddDirCommand, ScreenBuffer } from './renderer.mjs';
 import { copyToClipboard } from '../backends/clipboard.mjs';
 import { startSelection, selectChat } from './chat-selection.mjs';
 import { createFramedInput } from './input.mjs';
-import { renderFilesPane } from './panes/area4-files.mjs';
-import { renderGitPane } from './panes/area4-git.mjs';
-import { renderBookmarksPane } from './panes/area4-bookmarks.mjs';
-import { renderScriptsPane } from './panes/area4-scripts.mjs';
-import { renderSessionTab, sessionRows, sessionTabs, activitySummary, effortLabel } from './panes/area5-session.mjs';
+import { sessionRows } from './panes/area5-session.mjs';
 import { createTabStatus } from '../backends/iterm2.mjs';
 import { refreshActivity } from '../data/activity.mjs';
-import { SETTINGS_ITEMS, cycleSettingValue, renderSettingsCard } from './panes/settings-modal.mjs';
+import { SETTINGS_ITEMS, cycleSettingValue } from './panes/settings-modal.mjs';
 
-const AREA4_TABS = ['目录', 'Git', '书签', '脚本', '产出物'];
+import { computeFramedLayout, renderFramedNative, showProviderRow } from './framed-view.mjs';
+export { computeFramedLayout, renderFramedNative };
 
-/**
- * The prompt grows into the chat area while the status card stays anchored.
- */
-export function computeFramedLayout(cols, rows, {
-  sidebarCollapsed = false,
-  rightPercent = 40,
-  inputContentRows = 1,
-  workflowRows = 0,
-  showResetRow = true,
-  showKeyHintRow = true,
-} = {}) {
-  const safeCols = Math.max(60, Math.floor(cols || 120));
-  const safeRows = Math.max(20, Math.floor(rows || 32));
-  const hGap = sidebarCollapsed ? 0 : (safeCols >= 84 ? 2 : 1);
-  const rightW = sidebarCollapsed ? 0 : Math.min(safeCols - hGap - 36, Math.max(28, Math.round((safeCols - hGap) * (rightPercent / 100))));
-  const leftW = sidebarCollapsed ? safeCols : Math.max(36, safeCols - rightW - hGap);
-
-  const box3ContentRows = 1 + workflowRows + (showResetRow ? 1 : 0) + (showKeyHintRow ? 1 : 0);
-  const box3H = box3ContentRows + 2;
-  const maxInputInner = Math.max(1, safeRows - box3H - 8);
-  const box2InnerH = Math.max(1, Math.min(maxInputInner, inputContentRows || 1));
-  const box2H = box2InnerH + 2;
-  const box1H = Math.max(6, safeRows - box2H - box3H);
-  const totalH = box1H + box2H + box3H;
-
-  // Fixed PTY dimensions per terminal resize so toggling autocomplete dropdowns never thrashes native claude
-  const ptyW = Math.max(24, leftW - 4);
-  const ptyH = Math.max(10, totalH - box3H + workflowRows - 2);
-
-  const rightUsable = totalH - 1;
-  const box4H = Math.max(6, Math.floor(rightUsable * 0.52));
-  const box5H = Math.max(6, rightUsable - box4H);
-
-  return {
-    cols: safeCols,
-    rows: totalH,
-    sidebarCollapsed,
-    hGap,
-    leftW,
-    rightW,
-    box1H,
-    box2H,
-    box3H,
-    box4H,
-    box5H,
-    box1InnerW: Math.max(12, leftW - 4),
-    box1InnerH: Math.max(4, box1H - 2),
-    box2InnerW: Math.max(12, leftW - 4),
-    box2InnerH,
-    box3InnerW: Math.max(12, leftW - 4),
-    box4InnerW: Math.max(10, rightW - 4),
-    box4InnerH: Math.max(3, box4H - 2),
-    box5InnerW: Math.max(10, rightW - 4),
-    box5InnerH: Math.max(3, box5H - 2),
-    ptyW,
-    ptyH,
-  };
-}
-
-function showProviderRow(state) {
-  return !state.telemetry?.relay && state.showResetRow !== false;
-}
-
-export function renderFramedNative(state, cols, rows, theme) {
-  const cursor = state.nativeCursor || { x: 0, y: 0, visible: true };
-  const split = state.taskPanel || splitNativeClaudeScreen(state.capturedLines || [], cursor);
-  const selectable = !state.showSettings && !split.overlay;
-  const workflowRows = (split.workflowRows || []).slice(0, 3);
-  const inputContentRows = split.overlay ? 1 : Math.max(1, split.inputLines.length);
-  const showResetRow = showProviderRow(state);
-  const showKeyHintRow = state.showKeyHintRow !== false;
-  const borderStyle = state.borderStyle || 'rounded';
-  const L = computeFramedLayout(cols, rows, {
-    sidebarCollapsed: Boolean(state.sidebarCollapsed),
-    rightPercent: state.rightPercent || 40,
-    inputContentRows,
-    workflowRows: workflowRows.length,
-    showResetRow,
-    showKeyHintRow,
-  });
-
-  const en = state.language === 'en';
-  const f4 = !state.showSettings && !L.sidebarCollapsed && state.focusArea === 4;
-  const f5 = !state.showSettings && !L.sidebarCollapsed && state.focusArea === 5;
-  const childState = { ...state, shellCount: split.shellCount, nativeEffort: split.effort, framed: true, paneFocused: f4 || f5, activeArea: f5 ? 5 : 4 };
-
-  // Global border unification:
-  // - Focus on 4 -> ONLY Box 4 highlights; 1/2/3/5 use borderUnified.
-  // - Focus on 5 -> ONLY Box 5 highlights; 1/2/3/4 use borderUnified.
-  // - Focus on 2 -> ALL FIVE BOXES use borderUnified!
-  const bUnified = theme.borderUnified;
-  const b4 = f4 ? theme.borderActive : bUnified;
-  const b5 = f5 ? theme.borderActive : bUnified;
-
-  const modelLabel = state.telemetry?.model || 'Claude Code';
-  let leftTop;
-  let cursorPos = { row: 1, col: 1, visible: false };
-
-  if (state.showSettings) {
-    const mergedH = L.box1H + L.box2H;
-    const settingsLines = renderSettingsCard(
-      { ...state, sidebarWidthPercent: state.rightPercent || 40 },
-      L.box1InnerW,
-      mergedH - 2,
-      theme
-    );
-    leftTop = buildCardLines({
-      width: L.leftW,
-      height: mergedH,
-      title: '',
-      rightMeta: '',
-      lines: settingsLines,
-      borderFn: theme.borderActive,
-      borderStyle,
-      marginLeft: 0,
-    });
-  } else if (split.overlay) {
-    const mergedH = L.box1H + L.box2H;
-    const mergedInnerH = mergedH - 2;
-    const visible = split.fullLines.slice(0, mergedInnerH);
-    leftTop = buildCardLines({
-      width: L.leftW,
-      height: mergedH,
-      title: '',
-      rightMeta: '',
-      lines: visible,
-      borderFn: bUnified,
-      borderStyle,
-      marginLeft: 0,
-    });
-    if (!state.taskPanel && state.focusArea === 2 && split.cursor.visible) {
-      cursorPos = {
-        row: 2 + Math.max(0, Math.min(mergedInnerH - 1, split.cursor.y)),
-        col: 3 + Math.max(0, Math.min(L.box1InnerW - 1, split.cursor.x)),
-        visible: true,
-      };
-    }
-  } else {
-    const history = state.scrollback?.lines ? state.scrollback : null;
-    const chat = history?.lines || split.chatLines;
-    const total = Math.max(state.turnIndex?.turns.length || 0, state.activity?.turns || 0,
-      history?.targets?.length || 0, state.turnIndex?.turns.length ? 0 : promptRows(split.chatLines).length);
-    const current = history?.selected;
-    const count = current == null ? total : `${current + 1}/${total}`;
-    const title = en ? `${total === 1 ? 'Turn' : 'Turns'} ${count}`
-      : current == null ? `${total} 轮` : `第 ${count} 轮`;
-    const end = history?.top != null ? history.top + L.box1InnerH : chat.length - (history?.offset || 0);
-    const chatSlice = chat.slice(Math.max(0, end - L.box1InnerH), end);
-    let body = chatSlice;
-    if (state.taskPanel) body = nativeTaskLines(state.capturedLines, L.box1InnerH);
-    else if (state.shellView) body = shellDetail(state.shellView, L.box1InnerW, L.box1InnerH, theme, en);
-    const box1 = buildCardLines({
-      width: L.leftW,
-      height: L.box1H,
-      title,
-      rightMeta: state.shellView || state.taskPanel ? (en ? 'Background' : '后台任务') : history?.offset ? '↑ ' + history.offset : '',
-      bottomRight: state.copyNotice,
-      lines: body,
-      borderFn: bUnified,
-      borderStyle,
-      marginLeft: 0,
-    });
-
-    const inputStart = split.cursor.area === 2 ? Math.max(0, split.cursor.y + 1 - L.box2InnerH) : 0;
-    const inputSlice = split.inputLines.slice(inputStart, inputStart + L.box2InnerH);
-    const interruptHint = split.interruptible ? (en ? 'Esc to interrupt' : 'Esc 打断') : '';
-    const box2 = buildCardLines({
-      width: L.leftW,
-      height: L.box2H,
-      title: interruptHint ? truncateWidth(split.promptTitle, L.leftW - displayWidth(interruptHint) - 8) : split.promptTitle,
-      rightMeta: interruptHint && theme.muted(interruptHint),
-      lines: inputSlice,
-      borderFn: bUnified,
-      borderStyle,
-      marginLeft: 0,
-    });
-
-    leftTop = [...box1, ...box2];
-
-    if (!state.taskPanel && state.focusArea === 2 && split.cursor.visible) {
-      if (split.cursor.area === 1) {
-        const offset = Math.max(0, split.chatLines.length - L.box1InnerH);
-        const mappedY = split.cursor.y - offset;
-        cursorPos = {
-          row: 2 + Math.max(0, Math.min(L.box1InnerH - 1, mappedY)),
-          col: 3 + Math.max(0, Math.min(L.box1InnerW - 1, split.cursor.x)),
-          visible: true,
-        };
-      } else {
-        const box2StartRow = L.box1H + 1; // 1-indexed screen row of box2 top border
-        cursorPos = {
-          row: box2StartRow + 1 + Math.max(0, Math.min(L.box2InnerH - 1, split.cursor.y - inputStart)),
-          col: 3 + Math.max(0, Math.min(L.box2InnerW - 1, split.cursor.x)),
-          visible: true,
-        };
-      }
-    }
-  }
-
-  // Box 3: Metrics + dedicated reset countdown row + clear Chinese hints (no theme mention)
-  const metricsRow = buildMetricsRow(
-    { ...state.telemetry, model: modelLabel },
-    { tps: state.telemetry?.tps ?? null, sessionCacheRate: state.telemetry?.sessionCacheRate ?? state.telemetry?.requestCacheRate ?? null },
-    L.box3InnerW,
-    theme,
-    Date.now(),
-    { includeQuotas: !showResetRow, language: state.language }
-  );
-  const box3Lines = [metricsRow, ...workflowRows];
-  if (showResetRow) {
-    box3Lines.push(buildQuotaCountdownRow(state.telemetry || { model: modelLabel, quotas: [] }, L.box3InnerW, theme, Date.now(), state.language));
-  }
-  if (showKeyHintRow) {
-    box3Lines.push(buildKeybindingHint('framed', L.box3InnerW, theme, state.language));
-  }
-  const effort = effortLabel(childState);
-  const statusLabels = [
-    split.updateFailed && theme.warn('!'),
-    split.mode && theme.warn(split.mode),
-    effort && theme.accent(effort),
-    split.goalTime && theme.accent('⚑ (' + split.goalTime + ')'),
-    split.ultracode && theme.accent('Ultracode'),
-  ];
-  let statusTitle = statusLabels.filter(Boolean).join(' · ');
-  if (split.goalTime && displayWidth(statusTitle) > L.leftW - 6) {
-    statusTitle = statusTitle.replace('Bypass Permissions', 'Bypass').replaceAll(' · ', ' ');
-  }
-  const box3 = buildCardLines({
-    width: L.leftW,
-    height: L.box3H,
-    title: statusTitle,
-    rightMeta: [split.mode && 'Shift+Tab', (effort || split.ultracode) && '/effort'].filter(Boolean).join(' · '),
-    lines: box3Lines,
-    borderFn: bUnified,
-    borderStyle,
-    marginLeft: 0,
-  });
-
-  const leftCol = [...leftTop, ...box3];
-
-  if (L.sidebarCollapsed) {
-    return { lines: leftCol, cursorPos, layout: L, selectable };
-  }
-
-  // Box 4: Multifunction 1 ([目录][2][3][4])
-  const paneHeight = L.box4InnerH - (state.cdPrompt || state.filterMode || (state.toast && !state.showSettings) ? 1 : 0);
-  const tabs4 = formatCompactTabs(en ? ['Files', 'Git', 'Bookmarks', 'Scripts', 'Artifacts'] : AREA4_TABS, state.area4Tab, f4, theme);
-  let body4;
-  if (state.showHelp) {
-    body4 = [
-      theme.titleActive(en ? 'Shortcuts' : '快捷键'),
-      theme.keycap('F3') + '  1/2 → 4 → 5 → 1/2',
-      theme.keycap('←→') + (en ? ' Tabs' : ' 切换标签页'),
-      theme.keycap('↑↓') + (en ? ' Move' : ' 移动光标'),
-      theme.keycap('Ctrl+G') + (en ? ' Dir' : ' 目录'),
-      theme.keycap('Shift+←→') + (en ? ' Fold / expand' : ' 收起 / 展开'),
-      theme.keycap('Alt+i') + (en ? ' Insert @path' : ' 插入 @path'),
-      theme.keycap('Alt+/') + (en ? ' Filter' : ' 过滤目录'),
-      theme.keycap('Esc') + (en ? ' Chat' : ' 返回对话'),
-    ];
-  } else if (state.area4Tab === 0) body4 = renderFilesPane(childState, L.box4InnerW, paneHeight, theme);
-  else if (state.area4Tab === 1) body4 = renderGitPane(childState, L.box4InnerW, paneHeight, theme);
-  else if (state.area4Tab === 2) body4 = renderBookmarksPane(childState, L.box4InnerW, paneHeight, theme);
-  else if (state.area4Tab === 4) body4 = renderTurnFiles(childState, L.box4InnerW, paneHeight, theme, 4);
-  else body4 = renderScriptsPane(childState, L.box4InnerW, paneHeight, theme);
-
-  if (state.cdPrompt) {
-    const promptLine = en ? '[1]New [2]Add [3]Browse' : '[1]新建 [2]添加 [3]浏览';
-    const trimmed = body4.slice(0, Math.max(0, L.box4InnerH - 1));
-    while (trimmed.length < Math.max(0, L.box4InnerH - 1)) trimmed.push('');
-    trimmed.push(truncateWidth(promptLine, L.box4InnerW));
-    body4 = trimmed;
-  } else if (state.filterMode) {
-    const filterLine = `${theme.accent(en ? 'Filter /' : '过滤 /')}${theme.text(state.filterInput + '▏')}`;
-    const trimmed = body4.slice(0, Math.max(0, L.box4InnerH - 1));
-    while (trimmed.length < Math.max(0, L.box4InnerH - 1)) trimmed.push('');
-    trimmed.push(truncateWidth(filterLine, L.box4InnerW));
-    body4 = trimmed;
-  }
-
-  if (state.toast && !state.cdPrompt && !state.filterMode && !state.showSettings) {
-    body4 = body4.slice(0, L.box4InnerH - 1);
-    body4.push(theme.accent(truncateWidth(state.toast, L.box4InnerW)));
-  }
-
-  const box4 = buildCardLines({
-    width: L.rightW,
-    height: L.box4H,
-    title: tabs4,
-    rightMeta: f4 ? '●' : '',
-    lines: body4,
-    borderFn: b4,
-    titleFn: s => s,
-    borderStyle,
-    marginLeft: 0,
-  });
-
-  const agentsLit = state.activity?.running || state.activity?.workflowActive || workflowRows.length;
-  const tabs5 = sessionTabs(childState, L.rightW, f5, theme, agentsLit);
-  const body5 = renderSessionTab(childState, L.box5InnerW, L.box5InnerH, theme);
-
-  const box5 = buildCardLines({
-    width: L.rightW,
-    height: L.box5H,
-    title: tabs5,
-    rightMeta: activitySummary(childState) || (f5 ? '●' : ''),
-    lines: body5,
-    borderFn: b5,
-    titleFn: s => s,
-    borderStyle,
-    marginLeft: 0,
-  });
-
-  const rightCol = [...box4, ' '.repeat(L.rightW), ...box5];
-  const gap = ' '.repeat(L.hGap);
-  const out = [];
-  for (let i = 0; i < Math.max(leftCol.length, rightCol.length); i++) {
-    out.push((leftCol[i] ?? ' '.repeat(L.leftW)) + gap + (rightCol[i] ?? ' '.repeat(L.rightW)));
-  }
-
-  return { lines: out, cursorPos, layout: L, selectable };
-}
-
-export function nativeWheel(event, layout) {
-  if (event.x < 1 || event.y < 1 || event.x > layout.leftW || event.y > layout.box1H) return null;
-  const x = Math.max(1, Math.min(layout.ptyW, event.x - 2));
-  const y = Math.max(1, Math.min(layout.ptyH, event.y - 1));
-  return Buffer.from('\x1b[<' + event.button + ';' + x + ';' + y + 'M');
-}
+import { createKeyDispatcher } from './framed-keys.mjs';
+export { nativeWheel } from './framed-keys.mjs';
 
 export async function runFramedNativeCli(opts = {}, env = process.env) {
   const {
@@ -397,6 +70,7 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
     cdMode: cfg.cdMode,
     showHiddenFiles: cfg.showHiddenFiles,
     rightPercent: cfg.sidebarWidthPercent,
+    topPercent: cfg.topPercent,
     area4Tab: 0,
     area5Tab: 0,
     cursor: 0,
@@ -415,7 +89,7 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
     telemetry: null,
     history: [],
     tree: new FileTreeStore(resolve(initialCwd)),
-    git: readGitInfo(resolve(initialCwd)),
+    git: { files: [], branches: [], commits: [] },
     bookmarks: loadBookmarks(env),
     scripts: discoverScripts(resolve(initialCwd)),
   };
@@ -452,12 +126,16 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
 
   const initialRelay = !demo && usesRelay(env);
   if (initialRelay) state.telemetry = { relay: true };
-  const initialLayout = computeFramedLayout(colsNow(), rowsNow(), {
-    sidebarCollapsed: state.sidebarCollapsed,
-    rightPercent: state.rightPercent,
-    showResetRow: showProviderRow(state),
-    showKeyHintRow: state.showKeyHintRow,
-  });
+  const narrow = () => colsNow() < 60 || rowsNow() < 20;
+  const nativeLayout = () => narrow()
+    ? { ptyW: Math.max(1, colsNow()), ptyH: Math.max(1, rowsNow()) }
+    : computeFramedLayout(colsNow(), rowsNow(), {
+        sidebarCollapsed: state.sidebarCollapsed,
+        rightPercent: state.rightPercent,
+        showResetRow: showProviderRow(state),
+        showKeyHintRow: state.showKeyHintRow,
+      });
+  const initialLayout = nativeLayout();
   const bridge = demo ? null : new TmuxNativeBridge({
     binPath,
     sessionId,
@@ -481,12 +159,20 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
     // Background terminal writes give iTerm2's activity spinner priority over the dot.
     if (hidden || selection) return;
     const theme = getTheme(themeName, useColor);
-    if (colsNow() < 60 || rowsNow() < 20) {
-      const hint = state.language === 'en' ? 'Resize terminal to 60×20' : '请将窗口调至至少 60×20';
-      screen.render([truncateWidth(hint, colsNow())], { visible: false });
+    if (narrow()) {
+      selectable = false;
+      const cursor = state.nativeCursor;
+      const lines = state.capturedLines.slice(0, rowsNow()).map(line => truncateWidth(line, colsNow(), ''));
+      screen.render(lines, { row: Math.min(rowsNow(), cursor.y + 1), col: Math.min(colsNow(), cursor.x + 1), visible: cursor.visible });
       return;
     }
 
+    review.sync();
+    if (commands.active()) {
+      selectable = false;
+      screen.render(commandFrame(state.panel, colsNow(), rowsNow(), theme), { visible: false });
+      return;
+    }
     const { lines, cursorPos, layout: renderedLayout, selectable: canSelect } = renderFramedNative(state, colsNow(), rowsNow(), theme);
     selectable = canSelect;
     layout = renderedLayout;
@@ -535,89 +221,11 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
     }, 15000);
   };
 
-  const scrollChat = async button => {
-    const delta = (button & 1) ? -3 : 3;
-    const view = state.scrollback;
-    if (view?.targets) {
-      const top = Math.max(0, view.top - delta);
-      if (delta < 0 && top + layout.box1InnerH >= view.lines.length) {
-        state.scrollback = null;
-      } else {
-        view.top = top;
-        if (view.lines === view.source) {
-          view.selected = view.targets.findLastIndex(target => target.row <= top);
-          if (view.selected < 0) view.selected = undefined;
-        }
-      }
-      draw();
-      return;
-    }
-    if (!state.scrollback && delta < 0) return;
-    const history = state.scrollback ||= { offset: 0, lines: null };
-    history.offset = Math.max(0, history.offset + delta);
-    if (!history.offset) {
-      state.scrollback = null;
-      draw();
-      return;
-    }
-    if (!history.lines) {
-      if (history.loading) return;
-      history.loading = true;
-      const lines = await bridge.captureChatHistory().catch(() => []);
-      if (state.scrollback !== history) return;
-      history.lines = lines;
-    }
-    const limit = Math.max(0, history.lines.length - layout.box1InnerH);
-    history.offset = Math.min(history.offset, limit);
-    if (!history.offset) state.scrollback = null;
-    draw();
-  };
-
-  const jumpTurn = async direction => {
-    let view = state.scrollback;
-    if (view?.pending != null) {
-      view.pending += direction;
-      return;
-    }
-    if (!view?.targets) {
-      const previous = view;
-      if (!previous && direction > 0) return;
-      view = { pending: direction };
-      state.scrollback = view;
-      const [source] = await Promise.all([
-        previous?.lines || bridge.captureChatHistory().catch(() => []),
-        refreshTurns(state),
-      ]);
-      if (state.scrollback !== view) return;
-      view.source = source;
-      view.targets = turnTargets(source, state.turnIndex?.turns);
-      direction = view.pending;
-      delete view.pending;
-      if (!view.targets.length || direction === 0) {
-        state.scrollback = previous;
-        draw();
-        return;
-      }
-      view.selected = view.targets.length;
-      if (previous?.lines) {
-        const top = source.length - previous.offset - layout.box1InnerH;
-        view.selected = view.targets.findLastIndex(target => target.row <= top);
-        if (direction < 0 && view.targets[view.selected]?.row !== top) view.selected++;
-      }
-    }
-    const selected = Math.max(0, (view.selected ?? -1) + direction);
-    const target = view.targets[selected];
-    if (!target) {
-      state.scrollback = null;
-    } else {
-      view.selected = selected;
-      view.lines = target.row == null ? turnPreview(target, layout.box1InnerW) : view.source;
-      view.top = target.row ?? 0;
-    }
-    draw();
-  };
+  const { scrollChat, jumpTurn } = createTurnNavigation(state, bridge, () => layout, draw);
 
   const sendInput = bytes => {
+    if (state.maximized === 4 || state.maximized === 5) restorePanel();
+    if (state.savedPanel) state.savedPanel.scrollback = null;
     if (state.scrollback) {
       state.scrollback = null;
       draw();
@@ -657,11 +265,23 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
         state.cursor5 = 0;
         state.tree.setRoot(resolvedRunnerCwd);
         state.cursor = state.scroll = 0;
-        state.git = readGitInfo(state.tree.rootDir);
+        void refreshGit(state);
         state.scripts = discoverScripts(state.tree.rootDir);
       }
     }
     const previous = showProviderRow(state);
+    if (runner?.activityFile && state.runnerFile !== runner.activityFile) {
+      state.runnerFile = runner.activityFile;
+      const resize = state.sidebarCollapsed;
+      state.savedPanel = null;
+      state.maximized = null;
+      state.sidebarCollapsed = false;
+      state.folded = null;
+      state.scrollback = null;
+      state.historyJob?.abort();
+      commands.close();
+      if (resize) resizeNative();
+    }
     refreshActivity(state, runtimeDir, runner);
     if (runner) tabStatus?.update(state.activity?.turnStatus ?? 'idle');
     state.telemetry = readTelemetry(runtimeDir);
@@ -676,12 +296,12 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
     state.bookmarks = loadBookmarks(env);
   };
 
-  const refreshHeavy = async () => {
-    state.git = readGitInfo(state.tree.rootDir);
+  const refreshHeavy = serializeRefresh(async () => {
+    await refreshGit(state);
     state.scripts = discoverScripts(state.tree.rootDir);
-    if (demo) return;
+    if (demo || exiting) return;
     await refreshClaudeHistory(state, env);
-  };
+  });
 
   const manageShell = () => {
     const split = splitNativeClaudeScreen(state.capturedLines, state.nativeCursor);
@@ -739,28 +359,23 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
 
   const resizeNative = () => {
     cancelSelection();
-    state.scrollback = null;
-    const L = computeFramedLayout(colsNow(), rowsNow(), {
-      sidebarCollapsed: state.sidebarCollapsed,
-      rightPercent: state.rightPercent,
-      showResetRow: showProviderRow(state),
-      showKeyHintRow: state.showKeyHintRow,
-    });
+    const L = nativeLayout();
     bridge?.resize(L.ptyW, L.ptyH);
     draw();
     if (bridge) setTimeout(() => { void syncNativeFrame(); }, 60).unref();
   };
 
   let exiting = false;
+  let stopRefresh;
   const cleanupAndExit = async () => {
     if (exiting) return;
     exiting = true;
     clearTimeout(copyTimer);
-    clearInterval(fastTimer);
-    clearInterval(slowTimer);
-    clearInterval(captureTimer);
+    commands.close();
+    review.close();
+    stopRefresh?.();
+    cancelSelection();
     if (toastTimer) clearTimeout(toastTimer);
-    try { watcher?.close(); } catch {}
     try { bridge?.close(); } catch {}
     try { process.stdin.setRawMode(false); } catch {}
     process.stdin.pause();
@@ -804,6 +419,7 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
         language: state.language,
         theme: themeName,
         sidebarWidthPercent: state.rightPercent,
+        topPercent: state.topPercent,
         borderStyle: state.borderStyle,
         showResetRow: state.showResetRow,
         showKeyHintRow: state.showKeyHintRow,
@@ -811,7 +427,13 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
         showHiddenFiles: state.showHiddenFiles,
       };
       const updated = cycleSettingValue(currentCfg, item.key, delta);
-      if (!demo) saveConfig({ [item.key]: updated[item.key] }, env);
+      try {
+        if (!demo) saveConfig({ [item.key]: updated[item.key] }, env);
+      } catch {
+        state.showSettings = false;
+        return showToast('保存失败', 'Save failed');
+      }
+      state.topPercent = updated.topPercent;
       themeName = updated.theme;
       state.language = updated.language;
       state.theme = updated.theme;
@@ -840,6 +462,7 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
       return showToast('目录不存在或无法访问', 'Directory unavailable');
     }
     if (action === 'reload') {
+      restorePanel();
       state.tree.setRoot(target);
       state.cursor = 0;
       sendControl({ action: 'reload_cd', targetDir: target });
@@ -860,8 +483,75 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
     }
   };
 
-  let filterDecoder = new StringDecoder('utf8');
+  function resume(h) {
+    if (!h || demo) return;
+    if (!h.available) return showToast('会话记录缺失', 'Missing transcript');
+    restorePanel();
+    state.showSettings = false;
+    const owner = conversationOwner(h.id, env);
+    if (owner === sessionId) {
+      state.focusArea = 2;
+      draw();
+      return;
+    }
+    if (owner) return showToast('该对话已在其他窗口打开', 'Open in another window');
+    sendControl({ action: 'resume_session', conversationId: h.id, targetDir: h.workspacePath });
+    state.focusArea = 2;
+    showToast(`正在恢复: ${truncateWidth(h.title, 16)}`, `Resuming: ${truncateWidth(h.title, 16)}`);
+  }
+
+  const review = createReview(state, env, draw);
+  function restorePanel() {
+    if (!state.maximized) return;
+    Object.assign(state, state.savedPanel);
+    state.savedPanel = null;
+    state.maximized = null;
+    state.sidebarCollapsed = false;
+    resizeNative();
+  }
+
+  function maximize() {
+    if (state.maximized) return restorePanel();
+    const { focusArea, cursor, cursor5, scroll, area4Tab, area5Tab, scrollback } = state;
+    state.savedPanel = { focusArea, cursor, cursor5, scroll, area4Tab, area5Tab,
+      scrollback: scrollback ? { ...scrollback } : null };
+    state.maximized = focusArea;
+    state.sidebarCollapsed = focusArea === 2;
+    resizeNative();
+  }
+
+  function activate(cmd) {
+    state.cdPrompt = null;
+    state.showHelp = state.filterMode = false;
+    state.showSettings = false;
+    state.shellView = null;
+    if (cmd === 'maximize') return maximize();
+    if (cmd === 'layout') return resizeNative();
+    restorePanel();
+    if (cmd === 'theme') {
+      const next = nextTheme(themeName);
+      try {
+        if (!demo) saveConfig({ theme: next }, env);
+        state.theme = themeName = next;
+      } catch {
+        return showToast('保存失败', 'Save failed');
+      }
+    } else if (cmd === 'agents' || cmd === 'changes') {
+      state.focusArea = 5;
+      selectSessionTab(cmd === 'agents' ? 2 : 4);
+    } else {
+      state.focusArea = 4;
+      state.gitDiffText = '';
+      state.area4Tab = { files: 0, git: 1, artifacts: 4 }[cmd];
+      state.cursor = state.scroll = 0;
+    }
+    draw();
+  }
+
+  const commands = createCommands({ state, env, draw, demo, framed: true, activate, resume });
+
   const handleSidebarKey = async k => {
+    if (!state.cdPrompt && !state.showHelp && state.focusArea === 5 && handleSessionKey(state, k, commands, draw)) return;
     if (k === 'ctrl_c') { cleanupAndExit(); return; }
 
     if (state.filterMode) {
@@ -899,13 +589,7 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
     }
     if (k === '?') { state.showHelp = true; draw(); return; }
     if (k === 'q') { cleanupAndExit(); return; }
-    if (k === 't') {
-      themeName = nextTheme(themeName);
-      state.theme = themeName;
-      if (!demo) saveConfig({ theme: themeName }, env);
-      showToast(`主题: ${getTheme(themeName, false).label}`, `Theme: ${themeName}`);
-      return;
-    }
+    if (k === 't') return activate('theme');
     if (k === '[' || k === 'h' || k === 'left') {
       if (state.focusArea === 4) { state.area4Tab = (state.area4Tab + 4) % 5; state.cursor = 0; state.scroll = 0; }
       else selectSessionTab(state.area5Tab - 1);
@@ -958,7 +642,7 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
       if (demo && ((state.area4Tab === 0 && k === 'b') || (state.area4Tab === 2 && k === 'd'))) return;
       if (state.area4Tab === 0) {
         if (k === 'a') { state.tree.toggleHidden(); state.cursor = 0; draw(); return; }
-        if (k === '/') { filterDecoder = new StringDecoder('utf8'); state.filterMode = true; state.filterInput = state.tree.filter; draw(); return; }
+        if (k === '/') { state.filterDecoder = new StringDecoder('utf8'); state.filterMode = true; state.filterInput = state.tree.filter; draw(); return; }
         if (k === 'b') {
           const target = selectedDirForCd() || state.tree.rootDir;
           const res = toggleBookmark(target, null, env);
@@ -990,14 +674,19 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
             const b = state.git.branches[state.cursor];
             if (b) {
               if (demo) return showToast('离线演示', 'Offline demo');
-              const res = checkoutBranch(state.tree.rootDir, b.name);
+              const root = state.tree.rootDir;
+              if (state.checkingOut) return;
+              state.checkingOut = true;
+              const res = await checkoutBranch(root, b.name);
+              state.checkingOut = false;
+              if (root !== state.tree.rootDir) return;
               showToast(res.ok ? `已切到 ${b.name}` : res.error, res.ok ? `Switched to ${b.name}` : res.error);
               state.gitShowBranches = false;
-              state.git = readGitInfo(state.tree.rootDir);
+              await refreshGit(state);
             }
           } else {
             const f = state.git.files[state.cursor];
-            if (f) state.gitDiffText = readFileDiffSummary(state.tree.rootDir, f.path);
+            if (f) await previewGitFile(state, f);
           }
           draw();
           return;
@@ -1033,25 +722,14 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
     if (state.focusArea === 5 && state.area5Tab === 0 && k === 'enter') {
       const task = shellRows(state)[state.cursor5];
       if (!task) return;
+      restorePanel();
       if (task.id === 'manager') return manageShell();
       state.shellView = { task, output: shellOutput(task), scroll: 0 };
       draw();
       return;
     }
     if (state.focusArea === 5 && state.area5Tab === state.historyTab && k === 'enter') {
-      const h = state.history[state.cursor5];
-      if (h) {
-        const owner = demo ? null : conversationOwner(h.id, env);
-        if (owner === sessionId) {
-          state.focusArea = 2;
-          draw();
-          return;
-        }
-        if (owner) return showToast('该对话已在其他窗口打开', 'Open in another window');
-        sendControl({ action: 'resume_session', conversationId: h.id, targetDir: h.workspacePath });
-        state.focusArea = 2;
-        showToast(`正在恢复: ${truncateWidth(h.title, 16)}`, `Resuming: ${truncateWidth(h.title, 16)}`);
-      }
+      resume(state.history[state.cursor5]);
     }
   };
 
@@ -1073,111 +751,37 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
   };
   screen.enter({ focusEvents: Boolean(tabStatus) });
   process.stdout.write('\x1b[?1002h\x1b[?1006h\x1b[?2004h');
-  refreshFast();
-  void refreshHeavy();
   draw();
   if (bridge) setTimeout(() => { void syncNativeFrame(); }, 180).unref();
 
   if (process.stdin.isTTY) process.stdin.setRawMode(true);
   process.stdin.resume();
+  const dispatch = createKeyDispatcher({
+    state, bridge, demo, cleanupAndExit, manageShell, scrollChat, jumpTurn,
+    getLayout: () => layout, draw, handleSettingsKey, handleSidebarKey, sendInput,
+  });
   process.stdin.on('data', createFramedInput(event => {
     if (hidden) void onFocus(true);
-    const { name, raw } = event;
-    if (colsNow() < 60 || rowsNow() < 20) {
-      if (name === 'ctrl_c') cleanupAndExit();
+    const { name } = event;
+    if (narrow()) {
+      if (demo && name === 'ctrl_c') return cleanupAndExit();
+      if (event.raw) bridge?.sendRawBytes(event.raw);
       return;
     }
+    if (name === 'f6') cancelSelection();
+    if (commands.handle(event)) return;
+    if (state.maximized && ['esc', 'f3', 'ctrl_rb', 'f4'].includes(name)) {
+      restorePanel();
+      if (name === 'esc') return;
+    }
+    if (state.maximized && state.maximized !== 2 && !state.filterMode && !state.cdPrompt &&
+        (['text', 'paste'].includes(event.type) || name === 'tab')) restorePanel();
     if (event.type === 'selection') return handleSelection(event);
     if (selection) {
       cancelSelection();
       draw();
     }
-    if (demo && name === 'ctrl_c') return cleanupAndExit();
-    if (state.openTasksUntil) state.openTasksUntil = 0;
-    if (state.shellView) {
-      const view = state.shellView;
-      if (event.type === 'wheel' || name === 'up' || name === 'down') {
-        const delta = event.type === 'wheel' ? (event.button & 1 ? 3 : -3) : name === 'up' ? -1 : 1;
-        view.scroll = Math.min(view.maxScroll, Math.max(0, view.scroll + delta));
-        draw();
-        return;
-      }
-      if (event.type === 'text' && /^[mM]$/.test(raw.toString())) return manageShell();
-      state.shellView = null;
-      draw();
-      if (['enter', 'esc', 'left'].includes(name) || raw?.toString() === ' ') return;
-    }
-    if (event.type === 'wheel') {
-      if (state.showSettings || !bridge) return;
-      const bytes = nativeWheel(event, layout);
-      if (!bytes) return;
-      if (state.scrollback?.pending != null) return;
-      if (state.nativeMouse && !state.scrollback?.targets) bridge.sendRawBytes(bytes);
-      else void scrollChat(event.button);
-      return;
-    }
-    if (name === 'f4') {
-      state.showSettings = !state.showSettings;
-      if (state.showSettings) state.settingsCursor = 0;
-      state.cdPrompt = null;
-      state.filterMode = false;
-      state.showHelp = false;
-      if (!state.showSettings) state.focusArea = 2;
-      draw();
-      return;
-    }
-    if (state.showSettings) {
-      if (name === 'ctrl_c') return cleanupAndExit();
-      if (event.type === 'key') handleSettingsKey(name);
-      else if (event.type === 'text' && raw.toString() === ' ') handleSettingsKey(' ');
-      return;
-    }
-    if (name === 'f3' || name === 'ctrl_rb') {
-      state.cdPrompt = null;
-      state.filterMode = false;
-      state.showHelp = false;
-      state.focusArea = state.focusArea === 2 ? 4 : state.focusArea === 4 ? 5 : 2;
-      draw();
-      return;
-    }
-    if (state.focusArea === 2) {
-      if (bridge && (name === 'alt_up' || name === 'alt_down') &&
-          !splitNativeClaudeScreen(state.capturedLines, state.nativeCursor).overlay) {
-        void jumpTurn(name === 'alt_up' ? -1 : 1);
-        return;
-      }
-      sendInput(raw);
-      return;
-    }
-    if (state.filterMode) {
-      if (event.type === 'key') {
-        if (name) void handleSidebarKey(name);
-      } else {
-        const text = event.type === 'paste' ? raw.subarray(6, -6).toString() : filterDecoder.write(raw);
-        state.filterInput += text.replace(/[\x00-\x1f\x7f]/g, '');
-        state.tree.setFilter(state.filterInput);
-        state.cursor = 0;
-        state.scroll = 0;
-        draw();
-      }
-      return;
-    }
-    if (event.type === 'key' && name !== 'tab') {
-      if (name) void handleSidebarKey(name);
-      return;
-    }
-    if (state.cdPrompt && event.type === 'text' && /^[123]/.test(raw.toString())) {
-      void handleSidebarKey(String.fromCharCode(raw[0]));
-      if (raw.length === 1) return;
-      sendInput(raw.subarray(1));
-    } else {
-      sendInput(raw);
-    }
-    state.cdPrompt = null;
-    state.filterMode = false;
-    state.showHelp = false;
-    state.focusArea = 2;
-    draw();
+    dispatch(event);
   }, onFocus));
 
   process.on('SIGINT', cleanupAndExit);
@@ -1185,12 +789,6 @@ export async function runFramedNativeCli(opts = {}, env = process.env) {
   process.on('SIGHUP', cleanupAndExit);
   process.on('SIGWINCH', resizeNative);
 
-  const captureTimer = bridge && setInterval(() => { void syncNativeFrame(); }, 250);
-  const fastTimer = setInterval(() => { refreshFast(); draw(); }, 700);
-  const slowTimer = setInterval(() => { void refreshHeavy(); }, 5000);
-
-  let watcher = null;
-  try {
-    if (bridge) watcher = watch(runtimeDir, () => { refreshFast(); draw(); });
-  } catch {}
+  stopRefresh = scheduleRefresh({ state, dir: bridge && runtimeDir, fast: refreshFast,
+    slow: refreshHeavy, draw, capture: bridge && syncNativeFrame });
 }

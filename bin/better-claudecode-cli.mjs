@@ -15,7 +15,7 @@ import { runFramedNativeCli } from '../src/tui/framed-native.mjs';
 import { needsNativeCli, shellProfiles, installShellHook, uninstallShellHook } from '../src/install/shell.mjs';
 
 const BIN_PATH = fileURLToPath(import.meta.url);
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 const HELP = `better-claudecode-cli — Claude Code with project and session panels
 
   better-claudecode-cli [options] [-- Claude arguments...]
@@ -67,7 +67,7 @@ const rawArgs = process.argv.slice(2);
 const commands = ['run', 'sidebar', 'statusline', '_tmux-cycle', 'install', 'uninstall', 'doctor', 'language', 'theme'];
 const sub = commands.includes(rawArgs[0]) ? rawArgs[0] : 'launch';
 const subArgs = sub === 'launch' ? rawArgs : rawArgs.slice(1);
-const opts = parseFlags(subArgs);
+const opts = sub === 'launch' && subArgs[0] === '--raw' ? { rest: subArgs } : parseFlags(subArgs);
 if (opts.version) {
   process.stdout.write(`better-claudecode-cli ${VERSION}\n`);
   process.exit(0);

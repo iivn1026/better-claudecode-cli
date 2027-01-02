@@ -58,7 +58,7 @@ export function refreshTimeline(state) {
   let fd;
   try {
     const info = statSync(file);
-    if (!info.isFile()) return;
+    if (!info.isFile()) { state.timeline = null; return; }
     let cache = state.timeline;
     if (!cache || cache.ino !== info.ino || info.size < cache.size ||
         (info.size === cache.size && info.mtimeMs !== cache.mtime)) {
@@ -66,25 +66,33 @@ export function refreshTimeline(state) {
       state.timeline = cache;
     }
     if (cache.size === info.size) return;
-    // On resume read only the tail. Re-read an incomplete final line on the next append.
+    // On resume read only the tail. Keep incomplete lines for the next append.
     const start = Math.max(cache.offset, info.size - maxBytes);
-    const buffer = Buffer.alloc(info.size - start);
+    // Keep synchronous work bounded while the UI drains a resumed transcript.
+    const buffer = Buffer.alloc(Math.min(info.size - start, 128 * 1024));
     fd = openSync(file, 'r');
     const bytes = readSync(fd, buffer, 0, buffer.length, start);
-    let pos = 0;
     if (start > cache.offset) {
-      const newline = buffer.indexOf(10);
-      pos = newline < 0 ? bytes : newline + 1;
+      cache.partial = null;
+      cache.skip = true;
     }
-    while (pos < bytes) {
-      const end = buffer.indexOf(10, pos);
-      if (end < 0 || end >= bytes) break;
-      let row;
-      try { row = JSON.parse(buffer.toString('utf8', pos, end)); } catch {}
-      ingest(cache, row, state.projectDir);
+    const data = cache.partial?.length ? Buffer.concat([cache.partial, buffer.subarray(0, bytes)]) : buffer.subarray(0, bytes);
+    let pos = 0;
+    while (pos < data.length) {
+      const end = data.indexOf(10, pos);
+      if (end < 0) break;
+      if (!cache.skip) {
+        let row;
+        try { row = JSON.parse(data.toString('utf8', pos, end)); } catch {}
+        ingest(cache, row, state.projectDir);
+      }
+      cache.skip = false;
       pos = end + 1;
     }
-    cache.offset = start + pos;
+    if (data.length - pos > maxBytes) cache.skip = true;
+    cache.partial = cache.skip ? null : Buffer.from(data.subarray(pos));
+    cache.offset = start + bytes;
+    cache.loading = cache.offset < info.size;
     cache.size = start + bytes;
     cache.mtime = info.mtimeMs;
   } catch {

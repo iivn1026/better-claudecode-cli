@@ -18,7 +18,7 @@ node bin/better-claudecode-cli.mjs --demo --snapshot
 
 ```sh
 npm pack
-npm install -g --prefix "$HOME/.local" ./better-claudecode-cli-0.1.0.tgz
+npm install -g --prefix "$HOME/.local" ./better-claudecode-cli-0.2.0.tgz
 "$HOME/.local/bin/better-claudecode-cli" install
 ```
 
@@ -26,7 +26,7 @@ npm install -g --prefix "$HOME/.local" ./better-claudecode-cli-0.1.0.tgz
 
 ```powershell
 npm.cmd pack
-npm.cmd install -g --prefix "$env:APPDATA\npm" .\better-claudecode-cli-0.1.0.tgz
+npm.cmd install -g --prefix "$env:APPDATA\npm" .\better-claudecode-cli-0.2.0.tgz
 $env:BCC_SHELL_RC = $PROFILE
 & "$env:APPDATA\npm\better-claudecode-cli.cmd" install
 ```
@@ -71,6 +71,27 @@ Session [hooks](https://code.claude.com/docs/en/hooks) report subagents, workflo
 The Artifacts tab in the upper sidebar lists documents, web pages, media and data files created or edited during the session. Select with ↑/↓ and press Enter to open the file in its default application. The Changes tab in the lower sidebar lists files added, edited or deleted since the last prompt submission. Both are tab 5. In the five-panel layout, use Alt+5 with the relevant panel focused.
 
 File tracking uses Claude editing events and metadata comparisons around Bash and PowerShell commands. Command tracking covers up to 12,000 entries under the working directory, skipping hidden entries and common dependency directories. Home and filesystem roots are checked at the top level only. Concurrent external edits may appear.
+
+### Commands and layout
+
+F6 opens the command palette in the five-panel view or a focused sidebar. Type a command name, use ↑/↓ to select and press Enter. Esc cancels the search and restores focus. Files, Git, Artifacts, Agents and Changes open their respective tabs. Theme cycles through the installed themes. Layout, maximization and turn navigation require the five-panel view. The native fallback has no palette.
+
+F4 changes the layout immediately. For a preview, use F6 → Layout. Choose a row with ↑/↓ and adjust with ←/→. Sidebar width ranges from 18–55% and upper panel height from 30–70%, subject to minimum panel sizes. Reset sets the preview to 40% and 52%. Choose Save to apply it. F6 → Maximize expands the focused panel. Repeat or press Esc to restore the layout. Below 60 columns or 20 rows the live view shows the native terminal.
+
+### History and turn review
+
+- F6 → Search history or F2 on History searches the current project by title, path, session ID and readable message text. Tab toggles a favorite, including a missing transcript. Favorites appear first, followed by recent sessions with ID as the tie-breaker. Enter checks for another active window before resuming.
+- Alt+↑/↓ selects a turn and opens Changes. The selection stays on that turn as new messages arrive. Focus panel 5 with F3, select a file and press Enter to inspect the recorded edit. Esc returns to the selection. Missing fields are marked as unrecorded.
+- Edit details come from matching tool calls and results in the local transcript. Binary files, concurrent edits, missing content and size limits can leave only a path and action. The Git tab shows the current working tree separately. Bash and PowerShell observations can include concurrent changes.
+- Agents uses parent IDs reported by hooks and workflow journals. On a parent, ← collapses, → expands and Enter toggles. Unknown parents are marked separately. With hooks disabled, events and timings may be unavailable.
+
+### Local data and export
+
+F6 → Project usage and cost aggregates readable main-session transcripts in the current working directory. It counts repeated message and request IDs once. Native cumulative counters contribute only positive increases. Overlapping histories use per-message counts when shared totals cannot be separated. Input, cache reads, cache writes, output and reported USD cost each show the number of sessions with data over the number read. Missing prices appear as Unknown. A recorded zero appears as 0. No price lookup is performed.
+
+F6 → Export Markdown previews a generated path under `exports/`. Enter switches between the session and the selected turn (latest in live view). Messages and diffs start unchecked. Select Write file to save. Existing paths are protected. The exporter selects message text, usage and edit fields, omits raw hook payloads and masks common credential patterns. Review free text before sharing.
+
+The configuration directory contains `favorites/`, `usage/` and `changes/`. Shell change indexes are limited to 1 MiB per session. Review reconstructs diffs in memory up to 64 KiB per file per turn and 1 MiB per session, with a 16 MiB session message limit. Explicit diff exports use `.diff.md`. To remove one, use F6 → Remove session diff exports, select the file and press Enter twice.
 
 ## Usage and quotas
 

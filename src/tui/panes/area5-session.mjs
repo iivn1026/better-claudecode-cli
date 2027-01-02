@@ -1,3 +1,4 @@
+import { agentRows, agentText } from './agents.mjs';
 import { shellRows } from '../../data/shell-tasks.mjs';
 import { renderTurnFiles } from './turn-files.mjs';
 import { formatCompactTabs, visibleRows } from '../renderer.mjs';
@@ -41,8 +42,8 @@ export function renderSessionPane(state, width, height, theme) {
 export function sessionRows(state) {
   if (state.area5Tab === 0) return shellRows(state);
   if (state.area5Tab === 1) return state.history;
-  if (state.area5Tab === 2) return state.activity?.agents || [];
-  if (state.area5Tab === 4) return state.activity?.changes || [];
+  if (state.area5Tab === 2) return agentRows(state);
+  if (state.area5Tab === 4) return state.review ? state.review.turn?.changes || [] : state.activity?.changes || [];
   if (state.area5Tab === 3) return [...(state.activity?.steps || []), ...(state.timeline?.events || [])];
   return [];
 }
@@ -121,6 +122,8 @@ function renderTasks(state, width, height, theme, list, focused) {
   const agents = state.area5Tab === 2;
   const en = state.language === 'en';
   if (!list.length) {
+    if (agents && !state.activity) return [theme.muted(en ? 'No hook data' : '暂无 Hooks 数据'),
+      theme.muted(en ? 'Agent events require hooks' : '需启用 Hooks 才能记录代理')];
     const empty = agents ? (en ? 'No agents yet' : '暂无代理记录') : (en ? 'No tasks yet' : '暂无任务步骤');
     return [theme.muted(empty)];
   }
@@ -134,7 +137,8 @@ function renderTasks(state, width, height, theme, list, focused) {
     const active = ['running', 'in_progress', 'background', 'submitted'].includes(item.status);
     const marker = active ? '●' : item.status === 'completed' ? '✓' : '○';
     const tag = agents ? item.id.slice(-6) : '#' + (item.id || (idx + 1));
-    const text = truncateWidth([marker, labels[item.status], tag, item.name].join(' '), width);
+    const body = agents ? agentText(item, labels[item.status], en) : [labels[item.status], tag, item.name].join(' ');
+    const text = truncateWidth(marker + ' ' + body, width);
     if (idx === cursor && focused) lines.push(theme.highlightBg(text));
     else lines.push(active ? theme.ok(text) : theme.text(text));
   }

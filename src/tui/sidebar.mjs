@@ -1,16 +1,19 @@
+import { commandFrame, createCommands } from './commands.mjs';
+import { handleSessionKey } from './review.mjs';
+import { serializeRefresh, scheduleRefresh } from './refresh.mjs';
 import { refreshTimeline } from '../data/timeline.mjs';
 import { openArtifact } from '../data/turn-files.mjs';
 import { renderTurnFiles } from './panes/turn-files.mjs';
 import { refreshClaudeHistory } from '../data/claude.mjs';
 import { normalizeStatusPayload, previewPayload, readTelemetry } from '../statusline/index.mjs';
-import { existsSync, watch } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { getRuntimeDir, readJsonSafe, writeJsonAtomic } from '../core/paths.mjs';
 import { loadConfig, saveConfig } from '../core/config.mjs';
 import { getTheme, colorAllowed, nextTheme } from '../core/themes.mjs';
 import { truncateWidth } from '../core/text.mjs';
 import { FileTreeStore } from '../data/fs-tree.mjs';
-import { readGitInfo, readFileDiffSummary, checkoutBranch } from '../data/git.mjs';
+import { refreshGit, previewGitFile, checkoutBranch } from '../data/git.mjs';
 import { loadBookmarks, toggleBookmark, removeBookmark } from '../data/bookmarks.mjs';
 import { discoverScripts, runScriptInline } from '../data/scripts.mjs';
 import { conversationOwner } from '../data/history.mjs';
@@ -55,14 +58,14 @@ export function renderSidebarFrame(state, cols, rows, theme) {
   if (state.showHelp) {
     body4 = en ? [
       theme.titleActive('Sidebar shortcuts'),
-      'F3  Switch pane',
+      'F3  Switch pane', 'F6  Commands',
       '1–5  Select tab',
       '↑↓  Move',
       'Ctrl+G  Change directory',
       'i  Insert file path',
       'Esc  Return to chat',
     ] : [
-      theme.titleActive('快捷键速查 (不抢 Tab 补全)'),
+      theme.titleActive('快捷键速查 · F6 命令面板'),
       `${theme.keycap('F3')} 轮换 1/2 → 4 → 5 → 1/2`,
       `${theme.keycap('1-5 / [/]')} 切换标签页`,
       `${theme.keycap('j/k ↑↓')} 移动光标`,
@@ -155,7 +158,7 @@ export async function runSidebarCli(opts = {}, env = process.env) {
     toast: '',
     toastTimer: null,
     tree: new FileTreeStore(initialCwd),
-    git: readGitInfo(initialCwd),
+    git: { files: [], branches: [], commits: [] },
     bookmarks: loadBookmarks(env),
     scripts: discoverScripts(initialCwd),
     telemetry: null,
@@ -226,9 +229,15 @@ export async function runSidebarCli(opts = {}, env = process.env) {
         state.history = [];
         state.cursor5 = 0;
         state.tree.setRoot(resolvedRunnerCwd);
-        state.git = readGitInfo(state.tree.rootDir);
+        void refreshGit(state);
         state.scripts = discoverScripts(state.tree.rootDir);
       }
+    }
+    if (runner?.activityFile && state.runnerFile !== runner.activityFile) {
+      state.runnerFile = runner.activityFile;
+      state.folded = null;
+      state.historyJob?.abort();
+      commands.close();
     }
     refreshActivity(state, runtimeDir, runner);
     state.telemetry = readTelemetry(runtimeDir);
@@ -246,24 +255,30 @@ export async function runSidebarCli(opts = {}, env = process.env) {
     }
   };
 
-  const refreshHeavy = async () => {
+  const refreshHeavy = serializeRefresh(async () => {
     if (demo) return;
-    state.git = readGitInfo(state.tree.rootDir);
+    await refreshGit(state);
     state.scripts = discoverScripts(state.tree.rootDir);
     await refreshClaudeHistory(state, env);
-  };
+  });
 
   const screen = new ScreenBuffer(process.stdout);
   const draw = () => {
     const theme = getTheme(themeName, useColor);
     const cols = process.stdout.columns || 42;
     const rows = process.stdout.rows || 28;
+    if (commands.active()) {
+      screen.render(commandFrame(state.panel, cols, rows, theme));
+      return;
+    }
     screen.render(renderSidebarFrame(state, cols, rows, theme));
   };
 
+  let stopRefresh;
   const cleanupAndExit = () => {
-    clearInterval(fastTimer);
-    clearInterval(slowTimer);
+    commands.close();
+    stopRefresh?.();
+    clearTimeout(state.toastTimer);
     try { process.stdin.setRawMode(false); } catch {}
     process.stdin.pause();
     screen.leave();
@@ -295,6 +310,43 @@ export async function runSidebarCli(opts = {}, env = process.env) {
     return result;
   };
 
+  function resume(h) {
+    if (!h || demo) return;
+    if (!h.available) return showToast(en ? 'Missing transcript' : '会话记录缺失');
+    const owner = conversationOwner(h.id, env);
+    if (owner) return showToast(en ? 'Conversation already open' : '该对话已打开');
+    sendControl({ action: 'resume_session', conversationId: h.id, targetDir: h.workspacePath });
+    focusLeftPane(backend, leftTarget);
+    showToast((en ? 'Resuming: ' : '正在恢复: ') + truncateWidth(h.title, 18));
+    draw();
+  }
+
+  function activate(cmd) {
+    state.cdPrompt = null;
+    state.showHelp = state.filterMode = false;
+    state.paneFocused = true;
+    if (cmd === 'theme') {
+      const next = nextTheme(themeName);
+      try {
+        if (!demo) saveConfig({ theme: next }, env);
+        state.theme = themeName = next;
+      } catch {
+        return showToast(en ? 'Save failed' : '保存失败');
+      }
+    } else if (cmd === 'agents' || cmd === 'changes') {
+      state.activeArea = 5;
+      selectSessionTab(cmd === 'agents' ? 2 : 4);
+    } else {
+      state.activeArea = 4;
+      state.gitDiffText = '';
+      state.area4Tab = { files: 0, git: 1, artifacts: 4 }[cmd];
+      state.cursor = state.scroll = 0;
+    }
+    draw();
+  }
+
+  const commands = createCommands({ state, env, draw, demo, framed: false, activate, resume });
+
   const handleEvent = async ev => {
     if (ev.type === 'focus_in') {
       state.paneFocused = true;
@@ -309,6 +361,9 @@ export async function runSidebarCli(opts = {}, env = process.env) {
       return;
     }
 
+    if (commands.handle(ev)) return;
+    if (!state.cdPrompt && !state.filterMode && !state.showHelp && state.activeArea === 5 &&
+        handleSessionKey(state, ev.name, commands, draw)) return;
     const k = ev.name === 'ctrl_g' && !state.filterMode ? 'c' : ev.name;
     if (k === 'ctrl_c') { cleanupAndExit(); return; }
 
@@ -370,13 +425,7 @@ export async function runSidebarCli(opts = {}, env = process.env) {
 
     if (k === 'q') { cleanupAndExit(); return; }
     if (k === '?') { state.showHelp = true; draw(); return; }
-    if (k === 't') {
-      themeName = nextTheme(themeName);
-      if (!demo) saveConfig({ theme: themeName }, env);
-      showToast(en ? `Theme: ${themeName}` : `主题已切换: ${getTheme(themeName, false).label}`);
-      draw();
-      return;
-    }
+    if (k === 't') return activate('theme');
 
     // Return focus to left pane & unify all borders
     if (k === 'esc') {
@@ -510,14 +559,19 @@ export async function runSidebarCli(opts = {}, env = process.env) {
             const b = state.git.branches[state.cursor];
             if (b) {
               if (demo) return;
-              const res = checkoutBranch(state.tree.rootDir, b.name);
+              const root = state.tree.rootDir;
+              if (state.checkingOut) return;
+              state.checkingOut = true;
+              const res = await checkoutBranch(root, b.name);
+              state.checkingOut = false;
+              if (root !== state.tree.rootDir) return;
               showToast(res.ok ? (en ? `Switched to ${b.name}` : `已切到 ${b.name}`) : res.error);
               state.gitShowBranches = false;
-              state.git = readGitInfo(state.tree.rootDir);
+              await refreshGit(state);
             }
           } else {
             const f = state.git.files[state.cursor];
-            if (f) state.gitDiffText = readFileDiffSummary(state.tree.rootDir, f.path);
+            if (f) await previewGitFile(state, f);
           }
           draw();
           return;
@@ -553,20 +607,10 @@ export async function runSidebarCli(opts = {}, env = process.env) {
 
     // Area 5 actions
     if (state.activeArea === 5 && state.area5Tab === state.historyTab && k === 'enter') {
-      const h = state.history[state.cursor5];
-      if (h) {
-        const owner = conversationOwner(h.id, env);
-        if (owner) return showToast(en ? 'Conversation already open' : '该对话已打开');
-        sendControl({ action: 'resume_session', conversationId: h.id, targetDir: h.workspacePath });
-        focusLeftPane(backend, leftTarget);
-        showToast((en ? 'Resuming: ' : '正在恢复: ') + truncateWidth(h.title, 18));
-        draw();
-      }
+      resume(state.history[state.cursor5]);
     }
   };
 
-  await refreshHeavy();
-  await refreshData();
   persistSidebarState();
   screen.enter();
   draw();
@@ -581,23 +625,11 @@ export async function runSidebarCli(opts = {}, env = process.env) {
     }
   });
 
-  const fastTimer = setInterval(async () => {
-    await refreshData();
-    draw();
-    const runner = readJsonSafe(join(runtimeDir, 'runner-state.json'), null);
-    if (!demo && runner?.ended && Date.now() - (runner.updatedAt || 0) < 10_000) {
-      cleanupAndExit();
-    }
-  }, 600);
-
-  const slowTimer = setInterval(async () => {
-    await refreshHeavy();
-    draw();
-  }, 5000);
-
-  try {
-    watch(runtimeDir, () => {
-      void refreshData().then(draw);
-    });
-  } catch {}
+  stopRefresh = scheduleRefresh({ state, dir: !demo && runtimeDir, slow: refreshHeavy, draw, interval: 600,
+    fast: async () => {
+      await refreshData();
+      const runner = readJsonSafe(join(runtimeDir, 'runner-state.json'), null);
+      if (!demo && runner?.ended && Date.now() - (runner.updatedAt || 0) < 10_000) cleanupAndExit();
+    },
+  });
 }

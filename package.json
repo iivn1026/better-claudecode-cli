@@ -1,6 +1,6 @@
 {
   "name": "better-claudecode-cli",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Terminal panels for Claude Code with project navigation, session history and usage metrics.",
   "type": "module",
   "license": "MIT",

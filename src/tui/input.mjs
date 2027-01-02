@@ -1,5 +1,5 @@
 /**
- * Parse raw stdin terminal sequences including Focus In/Out, F2-F5, Ctrl+], arrows, and paging.
+ * Parse raw stdin terminal sequences including Focus In/Out, F2-F6, Ctrl+], arrows, and paging.
  */
 export function parseInputChunk(chunk) {
   const s = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
@@ -19,6 +19,7 @@ export function parseInputChunk(chunk) {
       if (s.startsWith('\x1b[13~', i)) { events.push({ type: 'key', name: 'f3' }); i += 5; continue; }
       if (s.startsWith('\x1b[14~', i)) { events.push({ type: 'key', name: 'f4' }); i += 5; continue; }
       if (s.startsWith('\x1b[15~', i)) { events.push({ type: 'key', name: 'f5' }); i += 5; continue; }
+      if (s.startsWith('\x1b[17~', i)) { events.push({ type: 'key', name: 'f6' }); i += 5; continue; }
       // Arrows
       if (s.startsWith('\x1b[1;2C', i)) { events.push({ type: 'key', name: 'shift_right' }); i += 6; continue; }
       if (s.startsWith('\x1b[1;2D', i)) { events.push({ type: 'key', name: 'shift_left' }); i += 6; continue; }

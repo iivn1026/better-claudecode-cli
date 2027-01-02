@@ -1,6 +1,6 @@
 import { readTurnUsage } from '../data/turn-usage.mjs';
-import { join } from 'node:path';
-import { readJsonSafe, getRuntimeDir, writeJsonAtomic } from '../core/paths.mjs';
+import { join, resolve } from 'node:path';
+import { getConfigDir, readJsonSafe, getRuntimeDir, writeJsonAtomic } from '../core/paths.mjs';
 import { loadConfig } from '../core/config.mjs';
 import { getTheme, colorAllowed } from '../core/themes.mjs';
 import { cleanInlineText, displayWidth, padRightWidth, renderMiniBar, truncateWidth } from '../core/text.mjs';
@@ -159,7 +159,7 @@ export function buildKeybindingHint(backend = 'default', maxWidth = 80, theme = 
     ['F3', en ? 'Focus' : '切窗'],
     [framed ? '←→' : '1-5', en ? 'Tabs' : '切页'],
     ['Ctrl+G', en ? 'Dir' : '目录'],
-    ...(framed ? [['F4', en ? 'Settings' : '设置']] : []),
+    ...(framed ? [['F4', en ? 'Settings' : '设置'], ['F6', en ? 'Commands' : '命令']] : []),
     ['Esc', en ? 'Chat' : '对话'],
   ];
   const wide = keys.map(([key, label]) => `${theme.keycap('[' + key + ']')} ${label}`).join('  ');
@@ -363,6 +363,20 @@ export async function runStatusLineCli(argv = [], env = process.env) {
     if (!preview && env.BCC_RUNTIME_DIR) {
       const dir = getRuntimeDir(null, env);
       if (metrics.relay) metrics.quotas = [];
+      // Capture native session totals before turn-scoped proxy metrics replace them.
+      const cwd = rawPayload.workspace?.project_dir || rawPayload.cwd;
+      const id = metrics.conversationId;
+      if (id && /^[\w-]+$/.test(id) && typeof cwd === 'string' && cwd) {
+        const path = join(getConfigDir(env), 'usage', id + '.json');
+        const saved = readJsonSafe(path, {});
+        const old = saved?.cwd === resolve(cwd) ? saved : {};
+        const cumulative = (value, prior) => value == null ? prior : Math.max(value, prior ?? 0);
+        const snapshot = { cwd: resolve(cwd), context_window: {
+          total_input_tokens: cumulative(tok(rawPayload.context_window?.total_input_tokens), old.context_window?.total_input_tokens),
+          total_output_tokens: cumulative(tok(rawPayload.context_window?.total_output_tokens), old.context_window?.total_output_tokens),
+        }, cost: { total_cost_usd: metrics.relay ? null : cumulative(metrics.cost.usd, old.cost?.total_cost_usd) } };
+        try { writeJsonAtomic(path, snapshot); } catch { /* Optional history. */ }
+      }
       if (env.BCC_ACTIVITY_FILE) {
         const turn = readJsonSafe(env.BCC_ACTIVITY_FILE + '.turn.json');
         const usage = readTurnUsage(metrics.conversationId, turn);

@@ -39,6 +39,11 @@ export const SETTINGS_ITEMS = [
     ],
   },
   {
+    key: 'topPercent', label: '右侧上下比例', labelEn: 'Vertical split',
+    desc: 'F6 → 布局可预览、重置并保存', descEn: 'F6 → Layout to preview, reset and save',
+    options: [52, 60, 70, 30, 40, 50].map(value => ({ value, label: value + ' / ' + (100 - value) })),
+  },
+  {
     key: 'borderStyle',
     label: '边框样式',
     labelEn: 'Borders',
@@ -111,14 +116,21 @@ export function renderSettingsCard(state, width, height, theme) {
   const items = state.settingsItems || SETTINGS_ITEMS;
   const cursor = Math.max(0, Math.min(items.length - 1, state.settingsCursor || 0));
   const lines = [
-    theme.titleActive(en ? 'Settings' : '设置'),
+    theme.titleActive(en ? 'Settings · F6 Commands' : '设置 · F6 命令面板'),
     theme.muted('─'.repeat(Math.max(4, width))),
   ];
 
-  items.forEach((item, idx) => {
+  const count = Math.max(1, height - 5);
+  const first = Math.max(0, cursor - count + 1);
+  items.slice(first, first + count).forEach((item, offset) => {
+    const idx = first + offset;
     const opt = item.options.find(o => o.value === state[item.key]) || item.options[0];
     const selected = idx === cursor;
-    const valTxt = `‹ ${en ? opt.labelEn || opt.label : opt.label} ›`;
+    const value = state[item.key];
+    let optionLabel = en ? opt.labelEn || opt.label : opt.label;
+    if (item.key === 'sidebarWidthPercent') optionLabel = (100 - value) + ' / ' + value;
+    if (item.key === 'topPercent') optionLabel = value + ' / ' + (100 - value);
+    const valTxt = `‹ ${optionLabel} ›`;
     const leftText = `${selected ? '▸ ' : '  '}${en ? item.labelEn : item.label}`;
     const labelWidth = Math.max(1, width - displayWidth(valTxt));
     const label = padRightWidth(truncateWidth(leftText, labelWidth - 1), labelWidth);

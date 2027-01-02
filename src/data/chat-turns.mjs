@@ -4,6 +4,12 @@ import { stat } from 'node:fs/promises';
 import { basename, isAbsolute } from 'node:path';
 import { cleanInlineText, stripAnsi, clusters, cellWidth } from '../core/text.mjs';
 
+export function userPrompt(text, blocks) {
+  if (/^\s*<(?:local-command|command-name|task-notification|system-reminder|teammate-message|user-prompt-submit-hook|bash-stdout|bash-stderr)\b/i.test(text)) return;
+  return cleanInlineText(text.replace(/\s+/g, ' '), 8192) ||
+    (blocks.some(block => block?.type === 'image') ? '[Image]' : '');
+}
+
 function addMessage(index, record) {
   if (!record || !['user', 'assistant'].includes(record.type) || record.isSidechain || record.isMeta || record.isCompactSummary) return;
   if (record.sessionId && record.sessionId !== index.id) return;
@@ -13,13 +19,11 @@ function addMessage(index, record) {
   const text = blocks.filter(block => block?.type === 'text' && typeof block.text === 'string')
     .map(block => block.text).join('\n');
   if (record.type === 'user') {
-    if (/^\s*<(?:local-command|command-name|task-notification|system-reminder|teammate-message|user-prompt-submit-hook|bash-stdout|bash-stderr)\b/i.test(text)) return;
-    const prompt = cleanInlineText(text.replace(/\s+/g, ' '), 8192) ||
-      (blocks.some(block => block?.type === 'image') ? '[Image]' : '');
+    const prompt = userPrompt(text, blocks);
     const key = record.promptId || record.uuid;
     if (!prompt || (key && index.seen.has(key))) return;
     if (key) index.seen.add(key);
-    index.turns.push({ prompt, reply: '' });
+    index.turns.push({ key: key || 'row-' + index.turns.length, prompt, reply: '' });
   } else if (record.type === 'assistant' && text) {
     const turn = index.turns.at(-1);
     if (turn && turn.reply.length < 4096) {
