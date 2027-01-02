@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdirSync, readdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseActivity, refreshActivity } from '../src/data/activity.mjs';
@@ -49,6 +49,9 @@ test('activity consumes each byte once, even a split UTF-8 sequence, resets and 
   writeFileSync(file, row);
   check(row);
   writeFileSync(file, row.replace('中文', '测试'));
+  const timestamps = statSync(file);
+  state.activity.log.mtimeMs = timestamps.mtimeMs;
+  state.activity.log.ctimeMs = timestamps.ctimeMs;
   check(row.replace('中文', '测试'));
   renameSync(file, file + '.old');
   writeFileSync(file, suffix);
@@ -168,7 +171,7 @@ test('large activity inputs yield, skip unchanged bytes and reset with runner id
   assert.deepEqual(state.activity.base, parseActivity(text));
   refreshActivity(state, cwd, runner);
   assert.equal(state.activity.log.bytesRead, 0);
-  assert.equal(state.activity.log.verificationBytes, 0);
+  assert.equal(state.activity.log.verificationBytes, 128);
   writeFileSync(file, '{"type":"reset"}\n' + text);
   refreshActivity(state, cwd, { ...runner, pid: 2 });
   assert.equal(state.activity.log.loading, true);

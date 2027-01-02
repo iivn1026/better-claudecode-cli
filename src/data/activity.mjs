@@ -194,19 +194,22 @@ function readActivity(path, previous) {
     const { dev, ino, size, mtimeMs, ctimeMs } = fstatSync(fd);
     let old = previous;
     if (old && (old.dev !== dev || old.ino !== ino || size < old.size)) old = null;
-    if (old && old.size === size) {
-      if (old.mtimeMs === mtimeMs && old.ctimeMs === ctimeMs && !old.loading) {
-        old.bytesRead = old.verificationBytes = 0;
-        return old;
-      }
-      old = null;
-    }
     function read(start, length) {
       const bytes = Buffer.alloc(length);
       if (readSync(fd, bytes, 0, length, start) !== length) throw new Error('Activity changed during read');
       return bytes;
     }
-    if (old && !old.tail.equals(read(old.size - old.tail.length, old.tail.length))) old = null;
+    // Windows may assign identical timestamps to two equal-length writes.
+    const verificationBytes = old?.tail.length || 0;
+    if (old && !old.tail.equals(read(old.size - verificationBytes, verificationBytes))) old = null;
+    if (old && old.size === size) {
+      if (old.mtimeMs === mtimeMs && old.ctimeMs === ctimeMs && !old.loading) {
+        old.bytesRead = 0;
+        old.verificationBytes = verificationBytes;
+        return old;
+      }
+      old = null;
+    }
     // Bound work per UI tick. A short suffix identifies an in-place rewrite.
     const position = old?.size || 0;
     const bytesRead = Math.min(size - position, 128 * 1024);
@@ -220,7 +223,7 @@ function readActivity(path, previous) {
     reducer.append(bytes.toString('utf8', 0, end));
     const loading = endPosition < size;
     return { dev, ino, size: endPosition, mtimeMs, ctimeMs, tail, reducer, offset: offset + end,
-      bytesRead, verificationBytes: old?.tail.length || 0, loading, partial: Buffer.from(bytes.subarray(end)),
+      bytesRead, verificationBytes, loading, partial: Buffer.from(bytes.subarray(end)),
       base: loading ? old?.base || parseActivity('') : reducer.snapshot(), cache: old?.cache || new Map() };
   } finally {
     closeSync(fd);
